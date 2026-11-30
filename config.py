@@ -24,7 +24,11 @@ TURN_SAFE_CLEARANCE = 0.5        # 转弯通道宽度安全宽度(m)，B.1.1-1 /
 # ---- B.1.2 液压轴线挂车 附加判据常量（D2/D6/D4）----
 MIN_TURN_ANGLE_DEG = 1.0         # θ 最小工程角(°)，防除零/无穷
 AXLE_STEER_ABS_LIMIT_DEG = 60.0  # θ 工程上限(°,D6 可配,≤89)，不承诺原地回转
-TURN_SAFE_CLEARANCE_B12 = 0.5    # B.1.2-6 σ 安全宽度预留(m)；B.1.2-1 转弯通道宽度亦同取 0.5
+# σ 双口径（正式口径，勿混用）：
+#   液压轴线挂车 Wd（B.1.2-6）= Rmax − Rmin + 0.5 —— 固定安全宽度预留，
+#     不随公路等级变化；B.1.2-1 转弯通道宽度亦加固定 0.5。
+#   机械挂车 Wd（B.1.1-6）= R_o − R_i + σ —— σ 按公路等级取 0.25/0.5（4.2.1）。
+TURN_SAFE_CLEARANCE_B12 = 0.5    # 液压车 B.1.2-6 固定加项(m)；机械车用 LATERAL_CLEARANCE_BY_GRADE
 POWER_UNIT_LENGTH = 0.0          # 液压挂车动力机组长度 C 缺省默认(m)，B.1.2-5 根号内横项 +C
 HYDRAULIC_AXLE_DEFAULT_STEER_DEG = 45.0  # 默认 θ(第六章典型值)，界面可手动调整(D2)
 LATERAL_CLEARANCE_HIGH = 0.5     # 高速/一级/二级公路横向预留空间(m)，4.2.1

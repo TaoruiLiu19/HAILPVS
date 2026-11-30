@@ -36,6 +36,7 @@ QFrame#Canvas, QFrame#InputPanel, QFrame#ProcessPanel, QTextBrowser {
 QSplitter#WorkspaceSplitter::handle { background: transparent; }
 QSplitter#WorkspaceSplitter::handle:hover { background: #a8c4ea; border-radius: 4px; }
 QLabel#PanelTitle { color: #1b3760; font-size: 13pt; font-weight: 700; }
+QLabel#InputGuide { color: #5b7699; font-size: 9pt; padding: 2px 0 1px 0; }
 QLabel#ScenarioLabel { color: #506887; font-size: 9pt; }
 QFrame#MetricCard { background: #edf4ff; border: 1px solid #dae7f8; border-radius: 8px; }
 QLabel#MetricTitle { color: #506887; font-size: 9pt; }

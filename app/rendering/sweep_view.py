@@ -443,9 +443,11 @@ def _build_classic(res: SweepScenarioResult, figsize):
         _x, _y, geom, trailer_geom, cargo_geom = frame[:5]
         axle_geoms = frame[5] if len(frame) > 5 else None
         geoms = geom.geoms if geom.geom_type == "MultiPolygon" else [geom]
-        # 牵引车（合并几何最后一个组件）
+        # 牵引车：机械车在合并几何最后一个组件；液压车在第 7 项绘图几何
         if len(geoms) >= 2:
             _plot_ring(ax, list(geoms[-1].exterior.coords), VEHICLE_COLOR, 1.1)
+        elif len(frame) > 6 and frame[6] is not None:
+            _plot_ring(ax, list(frame[6].exterior.coords), VEHICLE_COLOR, 1.1)
         # 挂车车板
         _plot_ring(ax, list(trailer_geom.exterior.coords), VEHICLE_COLOR, 1.1)
         # 液压车轴线层（仅当此帧携带 axle_geoms）
@@ -736,6 +738,10 @@ def draw_overview_pose(ax, frame, hydraulic):
                    linewidth=1.0, alpha=0.7, zorder=6)
     if not hydraulic and body.geom_type == "MultiPolygon":
         _draw_polygons(ax, body.geoms[-1], facecolor=_OV_INK, edgecolor=_OV_INK,
+                       linewidth=1.2, alpha=0.80, zorder=7)
+    elif hydraulic and len(frame) > 6 and frame[6] is not None:
+        # 液压车车头：纯绘图几何（第 7 项），不参与扫空与判定
+        _draw_polygons(ax, frame[6], facecolor=_OV_INK, edgecolor=_OV_INK,
                        linewidth=1.2, alpha=0.80, zorder=7)
     if hydraulic and len(frame) > 5 and frame[5]:
         axle = frame[5]

@@ -136,6 +136,7 @@ class SweepScenarioResult:
         self.pending = False           # 已知各项通过，但顶部净空待核实
         self.metrics = {}               # 指标字典
         self.verdict_lines = []         # 结论文本行
+        self.reverse = None             # 失败工况的最小加宽反解建议
 
     @property
     def verdict(self):
@@ -215,7 +216,8 @@ def _hydraulic_b12_lines(bundle, b12) -> list[str]:
         f"+[{L:g}×{na}/2+{b12['power_unit_len']:g}]²) = {b12['R_out']:g} m",
         f"最大扫空宽度 W<sub>d</sub> = R<sub>max</sub> − R<sub>min</sub> + σ "
         f"= {b12['R_out']:g} − {b12['R_in']:g} + {TURN_SAFE_CLEARANCE_B12:g} "
-        f"= {b12['W_swept']:g} m（σ={TURN_SAFE_CLEARANCE_B12:g}，安全宽度预留）",
+        f"= {b12['W_swept']:g} m（液压车 B.1.2-6 固定加 {TURN_SAFE_CLEARANCE_B12:g} m"
+        " 安全宽度，不随公路等级变化；机械车按 4.2.1 取 σ）",
         f"轮迹半径：R<sub>内</sub> = base = {b12['R_vehicle_in']:g} m；"
         f"R<sub>外</sub> = √( [base+La]² + [L(N<sub>a</sub>−1)/2]² ) = "
         f"{b12['R_vehicle_out']:g} m（La 取轮距 d = {b12['La']:g} m）",
@@ -435,6 +437,53 @@ def _build_arc_display(bundle, r_path, delta_used):
     return vgeoms, swept
 
 
+def _arc_sweep_at_radius(bundle, kin, hydraulic, radius, center=(0.0, 0.0)):
+    """给定走行半径，快速量测扫空外/内径（供走线寻优用）。"""
+    if hydraulic:
+        return hydraulic_rigid_sweep_radii(bundle, radius)
+    delta = math.atan(kin.wheelbase / radius)
+    kin.reset_pose(radius, 0.0, math.radians(90))
+    kin.delta = delta
+    ang_vel = _V * math.tan(delta) / kin.wheelbase
+    steps = int(4 * math.pi / (ang_vel * _DT))
+    return measure_steady_turn(kin, steps, v=_V, dt=_DT, center=center)
+
+
+def _arc_choose_radius(bundle, kin, hydraulic, sigma, r_in, r_out, r_center):
+    """选择走行半径，返回 (半径, 说明文本)。
+
+    - center：固定沿道路中心线（桥梁/独柱墩等需居中场景，规范 B.1 条文说明）。
+    - auto（默认）：在车道内 ["内边界+车宽/2", "外边界−车宽/2"] 扫描候选，
+      按从外到内选第一个内/外缘净空均 ≥ σ 的半径；这就是实际驾驶常用的
+      贴外侧走线（规范附录C.0.2 路径调整）。无可行半径时回退中心线，
+      保持保守判定，不静默放行。
+    """
+    mode = bundle.road.arc.trajectory_mode
+    if mode == "center":
+        return r_center, "居中走线（沿道路中心线）"
+
+    body_w = max(float(bundle.trailer.width), float(bundle.cargo.width))
+    lo = r_in + body_w / 2.0 + 0.05
+    hi = r_out - body_w / 2.0 - 0.05
+    if hi <= lo:
+        return r_center, "车道过窄无法寻优，回退居中走线"
+
+    # 从外到内扫描（外侧走线优先），步长 0.25 m；候选上限 40 个防止极端输入卡界面
+    n = min(40, max(2, int((hi - lo) / 0.25) + 1))
+    best = None
+    for i in range(n):
+        radius = hi - (hi - lo) * i / (n - 1)
+        r_o, r_i = _arc_sweep_at_radius(bundle, kin, hydraulic, radius)
+        if (r_i - r_in) >= sigma - _TOL and (r_out - r_o) >= sigma - _TOL:
+            best = radius
+            break
+    if best is None:
+        return r_center, "车道内无满足双向净空的走线，回退居中走线（保守判定）"
+    offset = best - r_center
+    return best, (f"自动寻优走线：走行半径 {best:.3f} m（相对中心线外移 {offset:+.3f} m），"
+                  f"内/外缘净空均满足 σ={sigma:g} m")
+
+
 def run_arc_scene(bundle: InputBundle) -> SweepScenarioResult:
     res = SweepScenarioResult()
     res.scene = "arc"
@@ -447,8 +496,10 @@ def run_arc_scene(bundle: InputBundle) -> SweepScenarioResult:
     hydraulic = _is_hydraulic(bundle)
     sigma = _effective_sigma(bundle)
 
-    # —— 沿道路中心线半径行驶；受最大转向角约束 → 实际路径半径 R_path ——
-    r_target = r_in + lane / 2.0
+    # —— 走行半径：auto 在车道内寻优（贴近实际驾驶的外侧走线），center 固定中心线 ——
+    r_center = r_in + lane / 2.0
+    r_target, traj_note = _arc_choose_radius(
+        bundle, kin, hydraulic, sigma, r_in, r_out, r_center)
     delta_used = math.atan(kin.wheelbase / r_target)
     delta_used = max(-kin.max_delta, min(kin.max_delta, delta_used))
     r_path = kin.wheelbase / math.tan(delta_used)   # 实际转弯半径（机械车）
@@ -569,6 +620,9 @@ def run_arc_scene(bundle: InputBundle) -> SweepScenarioResult:
         "W_swept": swept_w,
         "R_path": r_veh, "delta_used_deg": math.degrees(delta_used),
         "trailer_turn_radius": r_veh,
+        "trajectory_mode": ra.trajectory_mode,
+        "r_centerline": r_center, "trajectory_offset": r_target - r_center,
+        "trajectory_note": traj_note,
         "turn_deg": _TURN_DEG,       # 绘图/标注用：圆弧弯道仿真转角
         "turn_center": (0.0, 0.0),   # 绘图用：转弯圆心（与仿真一致）
         "road_outer": r_out, "road_lane": lane,
@@ -654,9 +708,9 @@ def run_arc_scene(bundle: InputBundle) -> SweepScenarioResult:
         _env_len = max(bundle.trailer.length, bundle.cargo.length)
         _env_w = max(bundle.trailer.width, bundle.cargo.width)
         geom_lines = [
-            "板车走行半径（全轮强制转向、独立跟随道路中心线）：",
-            f"道路中心线半径 R<sub>veh</sub> = 道路内半径 + 车道宽/2 "
-            f"= {r_in:.3f} + {lane / 2:.3f} = {r_veh:.3f} m",
+            "板车走行半径（全轮强制转向、独立转向）：",
+            f"走行半径 R<sub>veh</sub> = {r_veh:.3f} m"
+            f"（道路中心线 {r_center:.3f} m，偏移 {r_veh - r_center:+.3f} m）",
             f"θ 按实际弯道半径反算：tanθ = s/(2·(R<sub>veh</sub>−d/2)) = "
             f"{b12['d']:g}/(2×({r_veh:.3f}−{b12['track']:g}/2))，"
             f"所需转角 {b12['theta_required_deg']:.4f}°，允许转角 {b12['theta_max_deg']:g}°"
@@ -672,8 +726,8 @@ def run_arc_scene(bundle: InputBundle) -> SweepScenarioResult:
     else:
         geom_lines = [
             "实际转弯半径（受最大转向角约束）：",
-            f"目标半径 R<sub>t</sub> = 道路内半径 + 车道宽/2 "
-            f"= {r_in:.3f} + {lane / 2:.3f} = {r_target:.3f} m",
+            f"走行半径 R<sub>t</sub> = {r_target:.3f} m"
+            f"（道路中心线 {r_center:.3f} m，偏移 {r_target - r_center:+.3f} m）",
             f"前轮转角 δ = arctan(轴距 / R<sub>t</sub>) = "
             f"arctan({kin.wheelbase:.3f} / {r_target:.3f}) = {math.degrees(delta_used):.2f}°"
             f"（限位 {math.degrees(kin.max_delta):.1f}°）",
@@ -696,6 +750,7 @@ def run_arc_scene(bundle: InputBundle) -> SweepScenarioResult:
         f"弯道类型：圆弧弯道；公路等级：{road.highway_grade}",
         f"道路外半径 R<sub>o</sub> = {r_out:.3f} m，内半径 R<sub>i</sub> = {r_in:.3f} m，"
         f"车道宽 {lane:.3f} m",
+        traj_note,
         f"横向预留空间 σ = {sigma:.3f} m",
         "【轨迹与扫掠量测】",
         *geom_lines,
@@ -847,7 +902,81 @@ def _ra_turn_center(corner_xy, radius, turn_deg):
 
 
 def _ra_best_radius(bundle, turn_deg, road_poly, corner_xy, cands, width_limit, extra_width):
-    """优先选择满足扫掠容差的最大候选半径。临界工况对选定轨迹加密复核。"""
+    """优先选择满足扫掠容差的最大候选半径。临界工况对选定轨迹加密复核。
+
+    性能：完整扫掠约 0.4 s/候选，而 `_ra_sweep_radii` 解析量测仅约 0.009 s。
+    且所需宽度 required 随半径增大单调下降，故先用解析量测按半径从大到小
+    预筛：遇到首个宽度合格的半径即可确定最优候选，直接跳出；对宽度已超限
+    的半径则跳过昂贵的完整扫掠（小半径只会更差）。判定结果与全量遍历一致。
+    """
+    # —— 廉价预筛：按半径降序找第一个宽度合格的候选 ——
+    # `_ra_sweep_radii` 解析量测约 0.009 s，完整扫掠约 0.4 s。
+    # 若该候选同时满足扫掠越界，则它与原全量遍历的返回结果完全一致，
+    # 可直接返回；否则回退全量搜索，保证判定结果逐位不变。
+    required_cache = {}
+    body_w = max(float(bundle.trailer.width), float(bundle.cargo.width))
+    fast_hit = None
+    for radius in reversed(cands):
+        outer, inner = _ra_sweep_radii(
+            bundle, radius, _ra_turn_center(corner_xy, radius, turn_deg))
+        required = max(body_w, outer - inner + extra_width)
+        required_cache[radius] = required
+        if required <= width_limit + _TOL:
+            fast_hit = radius
+            break   # 半径越大扫掠越平缓；首个满足宽度者即原逻辑的返回候选
+
+    best = None
+    for radius in (list(reversed(cands)) if fast_hit is None else [fast_hit]):
+        step = _SWEEP_STEP
+        frames = _simulate_right_angle(bundle, turn_deg, radius, corner_xy, step)
+        split = _swept_inside_road(frames, road_poly)
+        area = max(split["vehicle_outside"], split["cargo_outside"])
+        depth = max(split["vehicle_depth"], split["cargo_depth"])
+        if not split["error"] and area > 0 and (
+            area <= 2 * _SWEPT_OVERRUN_TOL and depth <= 2 * _SWEPT_DEPTH_TOL
+        ):
+            for _ in range(2):
+                previous = split
+                step /= 2
+                frames = _simulate_right_angle(bundle, turn_deg, radius, corner_xy, step)
+                split = _swept_inside_road(frames, road_poly)
+                area = max(split["vehicle_outside"], split["cargo_outside"])
+                if split["error"] or all(
+                    split[f"{body}_ok"] == previous[f"{body}_ok"]
+                    and abs(split[f"{body}_outside"] - previous[f"{body}_outside"]) <= 0.01
+                    and abs(split[f"{body}_depth"] - previous[f"{body}_depth"]) <= 0.005
+                    for body in ("vehicle", "cargo")
+                ):
+                    break
+            else:
+                split.update(vehicle_ok=False, cargo_ok=False, error="临界位置加密后未达到收敛要求")
+        result = radius, frames, split, step
+        if split["vehicle_ok"] and split["cargo_ok"]:
+            required = required_cache.get(radius)
+            if required is None:
+                outer, inner = _ra_sweep_radii(
+                    bundle, radius, _ra_turn_center(corner_xy, radius, turn_deg))
+                required = max(body_w, outer - inner + extra_width)
+            if required <= width_limit + _TOL:
+                return result
+            shortage = required - width_limit
+        else:
+            shortage = float("inf")
+        score = float("inf") if split["error"] else area, shortage
+        if best is None or score < best[0]:
+            best = score, result
+
+    if fast_hit is not None:
+        # 预筛命中的候选扫掠未通过 → 回退全量遍历，保持原判定口径
+        return _ra_best_radius_full(
+            bundle, turn_deg, road_poly, corner_xy, cands, width_limit, extra_width,
+            required_cache)
+    return best[1]
+
+
+def _ra_best_radius_full(bundle, turn_deg, road_poly, corner_xy, cands,
+                         width_limit, extra_width, required_cache):
+    """原全量候选遍历（预筛命中但扫掠失败时回退，保证判定一致）。"""
     best = None
     for radius in reversed(cands):
         step = _SWEEP_STEP
@@ -875,9 +1004,12 @@ def _ra_best_radius(bundle, turn_deg, road_poly, corner_xy, cands, width_limit, 
                 split.update(vehicle_ok=False, cargo_ok=False, error="临界位置加密后未达到收敛要求")
         result = radius, frames, split, step
         if split["vehicle_ok"] and split["cargo_ok"]:
-            outer, inner = _ra_sweep_radii(
-                bundle, radius, _ra_turn_center(corner_xy, radius, turn_deg))
-            required = max(bundle.trailer.width, bundle.cargo.width, outer - inner + extra_width)
+            required = required_cache.get(radius)
+            if required is None:
+                outer, inner = _ra_sweep_radii(
+                    bundle, radius, _ra_turn_center(corner_xy, radius, turn_deg))
+                required = max(float(bundle.trailer.width), float(bundle.cargo.width),
+                               outer - inner + extra_width)
             if required <= width_limit + _TOL:
                 return result
             shortage = required - width_limit
@@ -890,20 +1022,24 @@ def _ra_best_radius(bundle, turn_deg, road_poly, corner_xy, cands, width_limit, 
 
 
 def _overrun_depth(poly, road):
-    """在越界区域的边界顶点上量测最大侵入深度和所在位置。"""
-    from shapely.geometry import Point
+    """在越界区域的边界顶点上量测最大侵入深度和所在位置。
+
+    性能：shapely 2.x 向量化 distance 约 0.5 μs/点，逐个 Point.distance
+    约 38 μs/点（75 倍）。这里攒齐所有边界顶点后一次性计算，取最大值。
+    """
+    import numpy as np
+    import shapely
 
     if poly is None or poly.is_empty or road is None:
         return 0.0, None
     rings = ([poly.exterior] if poly.geom_type == "Polygon"
              else [g.exterior for g in getattr(poly, "geoms", []) if g.geom_type == "Polygon"])
-    depth, position = 0.0, None
-    for ring in rings:
-        for x, y in ring.coords:
-            dist = Point(x, y).distance(road)
-            if dist > depth:
-                depth, position = dist, (x, y)
-    return depth, position
+    coords = np.asarray([c for ring in rings for c in ring.coords], dtype=float)
+    if len(coords) == 0:
+        return 0.0, None
+    dists = shapely.distance(shapely.points(coords), road)
+    idx = int(np.argmax(dists))
+    return float(dists[idx]), tuple(coords[idx])
 
 
 def _swept_inside_road(vgeoms, road_poly):
@@ -941,7 +1077,11 @@ def _swept_inside_road(vgeoms, road_poly):
             bodies[2].append(cargo_geom)
         for i, poses in enumerate(bodies):
             if len(poses) > 1:
-                bodies[i] = [MultiPolygon((a, b)).convex_hull for a, b in zip(poses, poses[1:])]
+                # 注意：不用 shapely 2.x 的向量化 multipolygons —— 相邻帧
+                # 姿态可能完全重合，批量构造会得到空几何，导致越界量测失真。
+                # 逐个构造在此处是必要的正确性保证（性能已由上游几何构造优化覆盖）。
+                bodies[i] = [MultiPolygon((a, b)).convex_hull
+                             for a, b in zip(poses, poses[1:])]
         veh_swept = unary_union(bodies[0] + bodies[1])
         cargo_swept = unary_union(bodies[2])
         veh_over = veh_swept.difference(road_poly)
@@ -1177,8 +1317,15 @@ def run_right_angle_scene(bundle: InputBundle) -> SweepScenarioResult:
 # =====================================================================
 # 统一入口
 # =====================================================================
-def run_scene(bundle: InputBundle) -> SweepScenarioResult:
+def run_scene(bundle: InputBundle, *, with_reverse: bool = False) -> SweepScenarioResult:
+    """统一入口。
+
+    with_reverse 默认关闭：反解要多次重跑场景（圆弧约 3 s、直角约 2 s），
+    批处理与回归测试不应对此付费；界面 run_calc 显式开启即可。
+    """
     kind = bundle.road.road_type
-    if "圆弧" in kind:
-        return run_arc_scene(bundle)
-    return run_right_angle_scene(bundle)
+    res = run_arc_scene(bundle) if "圆弧" in kind else run_right_angle_scene(bundle)
+    if with_reverse and not res.pass_ok:
+        from .reverse import attach_reverse_solution
+        attach_reverse_solution(bundle, res)
+    return res

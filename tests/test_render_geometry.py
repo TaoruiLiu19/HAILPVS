@@ -100,7 +100,8 @@ def _failing_lookup_bundle():
         tractor=TractorParams(wheelbase=4.0, max_steering_angle_deg=45,
                               length=7.0, width=2.5, fifth_wheel_pos=1.0),
         road=RoadParams(road_type="圆弧弯道",
-                        arc=ArcCorner(outer_radius=30.0, lane_width=7.0),
+                        arc=ArcCorner(outer_radius=30.0, lane_width=7.0,
+                                      trajectory_mode="center"),
                         vertical_clearance=7.5, highway_grade="三级公路"),
         max_speed_kmh=10.0)
 

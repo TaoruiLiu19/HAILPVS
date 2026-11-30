@@ -71,8 +71,13 @@ def _draw_vehicles(ax, res):
         edges.extend([_INK] * len(plate) + [_CARGO_EDGE] * len(load))
         if res.hydraulic and len(frame) > 5 and frame[5]:
             steering.extend(_steering_lines(frame[5]))
+        # 牵引车：机械车取合并几何末项；液压车取第 7 项纯绘图几何
+        tractor = None
         if not res.hydraulic and body.geom_type == "MultiPolygon":
             tractor = body.geoms[-1]
+        elif res.hydraulic and len(frame) > 6 and frame[6] is not None:
+            tractor = frame[6]
+        if tractor is not None:
             if tractor_z > 0:
                 cab = _prism_faces(tractor, 0, tractor_z)
                 faces.extend(cab)
