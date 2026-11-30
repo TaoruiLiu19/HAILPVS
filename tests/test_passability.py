@@ -143,6 +143,7 @@ def test_b12_theta_clamped_to_axle_max():
 def test_hydraulic_arc_requires_achievable_steering(max_angle, expected_pass):
     bundle = _h_bundle(_h_trailer(axle_max_steering_angle_deg=max_angle),
                        outer=30.0, lane=12.0)
+    bundle.road.arc.trajectory_mode = "center"   # 锁定中心线走线，专注验证转角判据
     res = run_scene(bundle)
     assert res.metrics["B1_2_theta_required_deg"] == pytest.approx(
         math.degrees(math.atan(2.25 / (24.0 - 1.45))))
@@ -269,7 +270,9 @@ def test_lookup_pass_with_adequate_clearance_passes():
 
 def test_clearance_metrics_keep_negative_sign():
     # 净空指标不再 max(0,·) 截断，与结论文本同符号、可判断越界量
-    res = run_scene(_arc_bundle(lowbed=True, outer=30.0, lane=7.0))
+    b = _arc_bundle(lowbed=True, outer=30.0, lane=7.0)
+    b.road.arc.trajectory_mode = "center"   # 锁定中心线走线以产生负净空
+    res = run_scene(b)
     m = res.metrics
     assert m["clearance_outer"] == pytest.approx(
         m["road_outer"] - m["R_o"], abs=1e-9)
@@ -445,7 +448,7 @@ def test_right_angle_hydraulic_axle_layer():
                                                      corner_radius=2.0),
                         vertical_clearance=7.5, highway_grade="三级公路"),
         max_speed_kmh=10.0))
-    assert res.vehicle_frames and len(res.vehicle_frames[0]) == 6
+    assert res.vehicle_frames and len(res.vehicle_frames[0]) == 7  # 末项为车头绘图几何
     for f in res.vehicle_frames:
         assert f[5] is not None and f[5].get("axles")
     # 奇数轴含中间闭锁轴
@@ -865,7 +868,8 @@ def test_hydra_arc_trajectory_frames_have_axles():
     assert len(frames) > 5
     assert swept is not None and not swept.is_empty
     for f in frames:
-        assert len(f) == 6                    # 追加 axle_geoms
+        assert len(f) == 7                    # 追加 axle_geoms + 车头绘图几何
+        assert f[6] is not None and not f[6].is_empty  # 车头几何始终存在
         assert f[5] is not None and f[5].get("axles")
         for (_i, _cx, _cy, _dd, _ht, _lk) in f[5]["axles"]:
             assert abs(_dd) <= AXLE_STEER_ABS_LIMIT_DEG + 1e-6
@@ -1017,3 +1021,94 @@ def test_regression_arc_lowbed_runs_and_fields():
 def test_regression_metricturn_safe_in_config():
     from config import TURN_SAFE_CLEARANCE
     assert TURN_SAFE_CLEARANCE == 0.5
+
+
+# ---- σ 双口径护栏：液压固定 0.5 / 机械按公路等级 ----
+def test_sigma_scope_hydraulic_fixed_mechanical_by_grade():
+    from config import LATERAL_CLEARANCE_BY_GRADE
+    # 液压：B.1.2-6 加项恒为 0.5，不随公路等级变化
+    h = hydraulic_turn_radii(_arc_bundle(lowbed=False, grade="高速公路"))
+    l = hydraulic_turn_radii(_arc_bundle(lowbed=False, grade="三级公路"))
+    assert h["W_swept"] - (h["R_out"] - h["R_in"]) == pytest.approx(0.5)
+    assert l["W_swept"] - (l["R_out"] - l["R_in"]) == pytest.approx(0.5)
+    # 机械：B.1.1-6 加项按 4.2.1 的 σ（高速 0.5 / 三级 0.25）
+    assert LATERAL_CLEARANCE_BY_GRADE["高速公路"] == 0.5
+    assert LATERAL_CLEARANCE_BY_GRADE["三级公路"] == 0.25
+    high = run_scene(_arc_bundle(lowbed=True, grade="高速公路"))
+    low = run_scene(_arc_bundle(lowbed=True, grade="三级公路"))
+    assert high.metrics["W_needed"] - (high.metrics["R_o"] - high.metrics["R_i"]) \
+        == pytest.approx(0.5)
+    assert low.metrics["W_needed"] - (low.metrics["R_o"] - low.metrics["R_i"]) \
+        == pytest.approx(0.25)
+
+
+# ---- 失败工况最小加宽反解 ----
+def test_reverse_arc_width_failure_gives_min_lane_and_verifies():
+    b = _arc_bundle(lowbed=True, outer=30.0, lane=9.0)
+    b.road.vertical_clearance_mode = "open"
+    b.road.arc.trajectory_mode = "center"   # 锁定中心线走线以产生宽度不足
+    res = run_scene(b, with_reverse=True)
+    assert not res.pass_ok
+    info = res.reverse
+    assert info["kind"] == "width" and info["possible"]
+    assert info["target"] > info["current"]
+    # 建议值本身确实可通过；略小于建议值仍不通过（确认是"最小"宽度）
+    b2 = b.model_copy(deep=True); b2.road.arc.lane_width = info["target"]
+    assert run_scene(b2, with_reverse=False).pass_ok
+    b3 = b.model_copy(deep=True); b3.road.arc.lane_width = info["target"] - 0.2
+    assert not run_scene(b3, with_reverse=False).pass_ok
+    assert any(line.startswith("【建议】") for line in res.verdict_lines)
+
+
+def test_reverse_skipped_for_rollover_failure():
+    b = _arc_bundle(lowbed=True, outer=30.0, lane=9.0)
+    b.road.vertical_clearance_mode = "open"
+    b.max_speed_kmh = 80.0            # 远超 Vhmax → 侧翻/侧滑失败
+    res = run_scene(b, with_reverse=True)
+    assert not res.pass_ok
+    assert res.reverse["kind"] == "blocker"
+    assert "横向稳定性" in res.reverse["reason"]
+
+
+# ---- 圆弧弯道走线方式（默认寻优 / 居中可选）----
+def test_arc_trajectory_auto_vs_center():
+    # 示例1 工况：固定居中时内缘净空为负 → 不通过；自动寻优贴外侧 → 通过
+    b = _arc_bundle(lowbed=True, outer=30.0, lane=7.0)
+
+    b.road.arc.trajectory_mode = "center"
+    center = run_scene(b)
+    assert not center.pass_ok
+    assert center.metrics["trajectory_offset"] == pytest.approx(0.0)
+    assert center.metrics["clearance_inner"] < 0
+
+    b.road.arc.trajectory_mode = "auto"
+    auto = run_scene(b)
+    assert auto.pass_ok
+    assert auto.metrics["trajectory_offset"] > 0          # 外侧走线
+    assert auto.metrics["clearance_inner"] >= 0.25        # σ(三级)
+    assert auto.metrics["clearance_outer"] >= 0.25
+    assert "自动寻优" in auto.metrics["trajectory_note"]
+    assert any("自动寻优走线" in line for line in auto.verdict_lines)
+
+
+def test_arc_trajectory_default_is_auto():
+    # 未显式指定时默认 auto（规范附录C.0.2 路径调整）
+    assert _arc_bundle(lowbed=True).road.arc.trajectory_mode == "auto"
+
+
+def test_hydraulic_tractor_geom_is_display_only():
+    # 液压车车头仅为图面几何：不得进入扫空并集、不得改变判定指标
+    b = _h_bundle(_h_trailer(axle_count=4))
+    b12 = hydraulic_turn_radii(b)
+    frames, swept = hydraulic_arc_trajectory(b, b12, 20.0, 140.0)
+    # 车头几何在帧第 7 项，且位于板车前方
+    f = frames[len(frames) // 2]
+    assert f[6] is not None and not f[6].is_empty
+    psi = f[5]["psi"]
+    dx = f[6].centroid.x - f[3].centroid.x
+    dy = f[6].centroid.y - f[3].centroid.y
+    assert dx * math.cos(psi) + dy * math.sin(psi) > 0   # 车头在板车前方
+    # 扫空包络只由板车+货物构成：去掉车头项后重算应完全一致
+    from app.core.swept_path import polylist_to_multipoly
+    swept_no_tractor = polylist_to_multipoly(f0[:6] for f0 in frames)
+    assert swept.equals(swept_no_tractor)

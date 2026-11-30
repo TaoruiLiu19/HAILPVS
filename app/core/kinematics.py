@@ -176,43 +176,62 @@ def build_trajectory_geoms(kin: TractorTrailerKinematics, frames,
     """
     import copy
 
-    from shapely.geometry import Polygon, MultiPolygon
+    import numpy as np
+    import shapely
 
-    polys = []
+    # 性能：shapely 2.x 逐个构造 Polygon 会触发 ~54 μs/个的装饰器开销；
+    # 攒齐所有帧顶点后用 shapely.polygons 向量化构造仅 ~1 μs/个（约 55 倍）。
+    # 先收集顶点与每帧附加信息，再一次性构造几何，最后组装回原返回格式。
+    from . import kinematics as _km
+
     k = copy.copy(kin)
+    rings_env, rings_tr, rings_cg, rings_tb = [], [], [], []
+    extras = []   # 每帧 (x0, y0, ps, cx, cy)
     for i, (x0, y0, th0, tx0, ty0) in enumerate(frames):
         if i % sample_rate != 0:
             continue
         k.x, k.y, k.theta = x0, y0, th0
         k.tx, k.ty = tx0, ty0
-        # 牵引车与挂车各成一个矩形，避免帧内自交
-        from . import kinematics as _km
         ps = k.psi()
         cx, cy = k.deck_center(ps)
-        env_pts, tr_pts, cg_pts, tb_pts = [], [], [], []
+        env_pts, tr_pts, cg_pts = [], [], []
         _km._rect_into(cx, cy, ps, k.body_len, k.env_w, env_pts)          # 挂车+货物合并
-        _km._rect_into(cx, cy, ps, k.b.trailer.length, k.b.trailer.width,
-                       tr_pts)                                            # 挂车车板
-        _km._rect_into(cx, cy, ps, k.b.cargo.length, k.b.cargo.width,
-                       cg_pts)                                            # 货物
-        if b12 is not None:
-            # 液压车：板车全轮转向自带瞬心，车头不入包络/判定（与圆弧弯 D5 口径一致），
-            # 扫掠仅车板+货物包络，不并入牵引车
-            geom = Polygon(env_pts)
-        else:
+        _km._rect_into(cx, cy, ps, k.b.trailer.length, k.b.trailer.width, tr_pts)
+        _km._rect_into(cx, cy, ps, k.b.cargo.length, k.b.cargo.width, cg_pts)
+        rings_env.append(env_pts)
+        rings_tr.append(tr_pts)
+        rings_cg.append(cg_pts)
+        if b12 is None:
+            tb_pts = []
             _km._rect_into(k.x, k.y, k.theta, k.wheelbase + 1.0,
                            k.b.tractor.width, tb_pts)                     # 牵引车
-            geom = MultiPolygon([Polygon(env_pts), Polygon(tb_pts)])
+            rings_tb.append(tb_pts)
+        extras.append((x0, y0, ps, cx, cy))
+
+    if not rings_env:
+        return []
+    geoms_env = shapely.polygons(np.asarray(rings_env, dtype=float))
+    geoms_tr = shapely.polygons(np.asarray(rings_tr, dtype=float))
+    geoms_cg = shapely.polygons(np.asarray(rings_cg, dtype=float))
+    geoms_tb = (shapely.polygons(np.asarray(rings_tb, dtype=float))
+                if rings_tb else None)
+
+    polys = []
+    for idx, (x0, y0, ps, cx, cy) in enumerate(extras):
+        if b12 is not None:
+            geom = geoms_env[idx]
+        else:
+            geom = shapely.multipolygons([geoms_env[idx], geoms_tb[idx]])
         if b12 is not None:
             tl = k.b.trailer
             rho = b12["sweep_center_dist"]
             na = max(int(tl.axle_count), 2)
             ax = axle_steering_geoms(cx, cy, ps, tl, rho, na=na)
-            polys.append((x0, y0, geom, Polygon(tr_pts), Polygon(cg_pts),
+            polys.append((x0, y0, geom, geoms_tr[idx], geoms_cg[idx],
                           {"psi": ps, "rho": rho, "axles": ax,
                            "n_tires": _axle_tire_count(tl)}))
         else:
-            polys.append((x0, y0, geom, Polygon(tr_pts), Polygon(cg_pts)))
+            polys.append((x0, y0, geom, geoms_tr[idx], geoms_cg[idx]))
     return polys
 
 
@@ -239,7 +258,7 @@ def hydraulic_turn_radii(bundle: InputBundle, turn_angle_theta=None,
       R外(轮迹) = √( [base+La]² + [L·(Na−1)/2]² )   （B.1.2-3，La=轮距=d）
       W_z   = R外(轮迹) − R内(轮迹) + 0.5            转弯通道宽度（B.1.2-1）
     C = 动力机组长度(trailer.power_unit_length，缺省 0 → 无 C)；
-    σ = TURN_SAFE_CLEARANCE_B12(=0.5)。
+    σ = TURN_SAFE_CLEARANCE_B12(=0.5，固定；机械车 B.1.1-6 才按公路等级取 σ)。
 
     **符号自洽性校验**（这是判断 d/D总 对应的硬判据）：记车板中心走行半径为 R，
     则 base = R − d/2，代入 B.1.2-4/-5 得
@@ -533,9 +552,60 @@ def hydraulic_arc_trajectory(bundle: InputBundle, b12, radius, turn_deg,
                        {"psi": psi, "rho": rho_f, "axles": ax,
                         "n_tires": _axle_tire_count(tl)}))
 
+    vgeoms = _attach_hydraulic_towing(bundle, vgeoms)
+
     from .swept_path import polylist_to_multipoly
     swept = polylist_to_multipoly(vgeoms) if include_envelope else None
     return vgeoms, swept
+
+
+def _attach_hydraulic_towing(bundle, frames):
+    """沿车板前牵引点轨迹放置牵引杆和车头。车头为展示用近似，不参与 B.1.2 校核。"""
+    from shapely.geometry import Polygon
+
+    tr = bundle.tractor
+    tl = bundle.trailer
+    coupling = float(tl.coupling_length or tr.drawbar_length or 3.0)
+    hitches = [(f[0] + tl.length / 2 * math.cos(f[5]["psi"]),
+                f[1] + tl.length / 2 * math.sin(f[5]["psi"])) for f in frames]
+    last_psi = frames[-1][5]["psi"]
+    hitches.append((hitches[-1][0] + (coupling + tr.length) * math.cos(last_psi),
+                    hitches[-1][1] + (coupling + tr.length) * math.sin(last_psi)))
+    result = []
+    for index, frame in enumerate(frames):
+        hitch = hitches[index]
+        # 在前方轨迹上求距离为牵引杆长度的交点，转弯时车头先于板车转向。
+        for j in range(index + 1, len(hitches)):
+            end = hitches[j]
+            if math.dist(hitch, end) >= coupling:
+                break
+        start = hitches[j - 1]
+        dx, dy = end[0] - start[0], end[1] - start[1]
+        px, py = start[0] - hitch[0], start[1] - hitch[1]
+        a = dx * dx + dy * dy
+        b = 2 * (px * dx + py * dy)
+        c = px * px + py * py - coupling * coupling
+        fraction = (-b + math.sqrt(max(0, b * b - 4 * a * c))) / (2 * a)
+        rear = (start[0] + fraction * dx, start[1] + fraction * dy)
+        heading = math.atan2(dy, dx)
+
+        def rectangle(ahead, length, width, lateral=0):
+            cx = rear[0] + ahead * math.cos(heading) - lateral * math.sin(heading)
+            cy = rear[1] + ahead * math.sin(heading) + lateral * math.cos(heading)
+            points = []
+            _rect_into(cx, cy, heading, length, width, points)
+            return Polygon(points)
+
+        chassis = rectangle(tr.length / 2, tr.length, tr.width)
+        cab_length = min(2.4, tr.length * .4)
+        cab = rectangle(tr.length - cab_length / 2, cab_length, tr.width)
+        windshield = rectangle(tr.length - .35, .18, tr.width * .8)
+        wheels = [rectangle(tr.length * axle, .8, .25, side * tr.width / 2)
+                  for axle in (.18, .35, .82) for side in (-1, 1)]
+        frame[5]["towing"] = dict(drawbar=(hitch, rear), cab=cab, windshield=windshield,
+                                   wheels=wheels, heading=heading)
+        result.append((*frame, chassis))
+    return result
 
 
 def _rigid_hydra_geoms(bundle, ctr_x, ctr_y, psi):

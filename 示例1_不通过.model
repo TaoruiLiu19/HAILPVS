@@ -39,5 +39,6 @@
   "median_type": "划线",
   "has_curve_widening": "0",
   "curve_widening_w": "0.0",
-  "saved_at": "2026-09-22 10:20:00"
+  "saved_at": "2026-09-22 10:20:00",
+  "trajectory_mode": "center"
 }

@@ -15,8 +15,10 @@ def test_non_object_model_rejected(tmp_path):
         load_model(path)
 
 
-def test_input_change_and_failed_render_cannot_reuse_old_result(monkeypatch):
+def test_input_change_and_failed_render_cannot_reuse_old_result(monkeypatch, tmp_path):
     monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    monkeypatch.setattr(main_window, "QSettings", lambda *_: QSettings(
+        str(tmp_path / "ui.ini"), QSettings.IniFormat))
     app = QApplication.instance() or QApplication([])
     window = main_window.MainWindow()
     example = next(Path(__file__).resolve().parents[1].glob("示例2_*.model"))

@@ -100,7 +100,8 @@ def _failing_lookup_bundle():
         tractor=TractorParams(wheelbase=4.0, max_steering_angle_deg=45,
                               length=7.0, width=2.5, fifth_wheel_pos=1.0),
         road=RoadParams(road_type="圆弧弯道",
-                        arc=ArcCorner(outer_radius=30.0, lane_width=7.0),
+                        arc=ArcCorner(outer_radius=30.0, lane_width=7.0,
+                                      trajectory_mode="center"),
                         vertical_clearance=7.5, highway_grade="三级公路"),
         max_speed_kmh=10.0)
 
@@ -235,6 +236,44 @@ def test_playback_clearance_reports_the_most_exposed_body_and_frame():
     assert outside.meters == pytest.approx(-0.3)
     assert outside.body_point[1] == pytest.approx(10.3)
     assert outside.road_point[1] == pytest.approx(10.0)
+
+
+def test_outer_running_moves_vehicles_without_moving_the_road():
+    bundle = _hydraulic_arc_bundle()
+    bundle.road.arc.trajectory_mode = "center"
+    center = run_scene(bundle)
+    bundle.road.arc.trajectory_mode = "auto"
+    outer = run_scene(bundle)
+    assert outer.metrics["trajectory_offset"] > 0
+    assert outer.road.equals(center.road)
+    assert outer.playback_frames[0][0] > center.playback_frames[0][0]
+    assert outer.metrics["road_outer"] == center.metrics["road_outer"]
+    assert outer.playback_clearance.meters < center.playback_clearance.meters
+
+
+def test_hydraulic_towing_has_a_connected_drawbar_and_leading_heading():
+    from app.rendering.sweep_view import build_figure
+    from shapely.geometry import Point
+
+    result = run_scene(_hydraulic_arc_bundle())
+    entry, exit_ = result.playback_turn_frames
+    frame = result.playback_frames[(entry + exit_) // 2]
+    towing = frame[5]["towing"]
+    start, end = towing["drawbar"]
+    assert math.dist(start, end) == pytest.approx(3.0)
+    assert frame[3].boundary.distance(Point(start)) < 1e-8
+    assert frame[6].boundary.distance(Point(end)) < 1e-8
+    turn = (towing["heading"] - frame[5]["psi"]) % (2 * math.pi)
+    assert 0 < turn < math.pi / 2
+    assert len(towing["wheels"]) == 6
+    assert frame[6].buffer(1e-8).covers(towing["cab"])
+    fig, ax = build_figure(result, style="playback")
+    assert len(ax.patches) > 10
+    for pose in result.playback_frames:
+        x0, x1 = sorted(ax.get_xlim())
+        y0, y1 = ax.get_ylim()
+        bx0, by0, bx1, by1 = pose[6].bounds
+        assert x0 <= bx0 <= bx1 <= x1 and y0 <= by0 <= by1 <= y1
 
 
 def test_view_metrics_come_from_result_not_hardcoded():

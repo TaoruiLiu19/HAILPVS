@@ -15,6 +15,7 @@ from PyQt5.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QMainWindow,
     QMessageBox,
     QPushButton,
@@ -119,6 +120,32 @@ _OPTIONAL_HINTS = {
     "W_section": "默认入口宽度",
     "W_lturn": "默认出口宽度",
 }
+# 字段填写说明（纯提示，不改变任何输入约束与判定）
+_FIELD_TOOLTIPS = {
+    "c_length": "货物外廓长度(m)：沿车辆行驶方向的最大值",
+    "c_width": "货物外廓宽度(m)：横向最大值",
+    "c_height": "货物高度(m)：货物本身高度，不含车板",
+    "t_length": "挂车车板长度(m)：不含牵引车与耦合段",
+    "t_width": "挂车车板宽度(m)",
+    "t_deck_height": "车板上表面离地高度(m)",
+    "t_track_width": "挂车轮距(m)：同一轴左右轮胎中心距",
+    "t_kingpin_to_axle": "牵引销至挂车转动中心轴距离(m)，留空按车板长估算",
+    "t_axle_count": "液压轴线数，用于 B.1.2 闭式解",
+    "t_axle_spacing": "相邻轴线间距(m)",
+    "t_axle_steer_deg": "每轴最大转向角(°)，即所需转角的能力上限",
+    "outer_radius": "道路外缘半径(m)：弯道外侧边缘到圆心的距离",
+    "lane_width": "车道宽度(m)：道路外半径减车道宽即为内半径",
+    "entry_width": "入口道路宽度(m)",
+    "exit_width": "出口道路宽度(m)",
+    "corner_radius": "路口内角导圆半径(m)，无导圆填 0",
+    "W_section": "左转时平面交叉物理区可通行宽度(m)",
+    "W_lturn": "平面交叉左转处可通行宽度(m)",
+    "max_speed_kmh": "最高行驶速度(km/h)，用于横向稳定性验算",
+    "superelevation": "弯道超高率：向弯内倾斜为正，如 0.02 表示 2%",
+    "combined_cg_height": "车货总体重心离地高度(m)，留空按车板高＋货物重心高估算",
+    "c_cg_height": "货物重心距车板上表面高度(m)",
+    "vertical_clearance": "沿通行路径实测的最小顶部净空(m)",
+}
 _CLEARANCE_MODES = {"unknown": "情况待确认", "open": "上方开敞", "obstacle": "有顶部障碍"}
 _EMPTY_PREVIEW = "运行弯道检验后，扫掠图将在此显示"
 _DOCS = Path(__file__).resolve().parents[2] / "docs"
@@ -132,6 +159,14 @@ class MainWindow(QMainWindow):
         "ok": ("通过", "#e2f5ec", "#126047"),
         "ng": ("不通过", "#fce9ea", "#a12435"),
         "pending": ("待核实", "#fff3db", "#80551b"),
+    }
+    # 右栏顶部结论横幅：通过=绿色，不通过=红色，待核实=橙色
+    _VERDICT_BANNER_STYLE = {
+        "none": ("未运算", "#eef2f7", "#40596e"),
+        "running": ("检验中…", "#dceef9", "#12617e"),
+        "ok": ("通过", "#1e9e5a", "#ffffff"),
+        "ng": ("不通过", "#c53030", "#ffffff"),
+        "pending": ("待核实", "#d99b2b", "#ffffff"),
     }
 
     def __init__(self):
@@ -221,7 +256,7 @@ class MainWindow(QMainWindow):
         workspace.addWidget(self.graph_panel)
         workspace.addWidget(self.process_panel)
         workspace.setStretchFactor(1, 1)
-        workspace.setSizes([316, max(360, self.width() - 745), 385])
+        workspace.setSizes([384, max(400, self.width() - 900), 460])
         layout.addWidget(workspace, 1)
         self._sync_inputs()
         self.action_clear_result()
@@ -271,8 +306,12 @@ class MainWindow(QMainWindow):
         return header
 
     def _build_inputs(self):
-        panel, layout = self._panel("InputPanel", 284)
+        panel, layout = self._panel("InputPanel", 340)
         layout.addWidget(self._heading("工况参数"))
+        guide = QLabel("① 选弯道与挂车　② 填车货与道路尺寸　③ 点运行检验")
+        guide.setObjectName("InputGuide")
+        guide.setWordWrap(True)
+        layout.addWidget(guide)
         form = QWidget()
         form.setObjectName("ConditionForm")
         form_layout = QVBoxLayout(form)
@@ -345,7 +384,17 @@ class MainWindow(QMainWindow):
         return panel
 
     def _build_process(self):
-        panel, layout = self._panel("ProcessPanel", 285)
+        panel, layout = self._panel("ProcessPanel", 340)
+        self.verdict_banner = QLabel()
+        self.verdict_banner.setObjectName("VerdictBanner")
+        self.verdict_banner.setAlignment(Qt.AlignCenter)
+        self.verdict_banner.setMinimumHeight(46)
+        layout.addWidget(self.verdict_banner)
+        self.reverse_label = QLabel()
+        self.reverse_label.setObjectName("ReverseHint")
+        self.reverse_label.setWordWrap(True)
+        self.reverse_label.setVisible(False)
+        layout.addWidget(self.reverse_label)
         layout.addWidget(self._heading("计算过程"))
         self.process_sections = QComboBox()
         self.process_sections.setObjectName("ProcessSections")
@@ -395,6 +444,10 @@ class MainWindow(QMainWindow):
             edit = _new_edit(default)
             if not default:
                 edit.setPlaceholderText(_OPTIONAL_HINTS.get(key, "必填"))
+            tip = _FIELD_TOOLTIPS.get(key)
+            if tip:
+                hint = _OPTIONAL_HINTS.get(key)
+                edit.setToolTip(tip + (f"（{hint}）" if hint else ""))
             edits[key] = edit
             self._add_row(form, key, title, edit)
 
@@ -411,6 +464,14 @@ class MainWindow(QMainWindow):
         road, form = _make_form_group("道路与净空")
         self.cmb_grade = _new_combo(HIGHWAY_GRADES, "三级公路")
         self._add_row(form, "highway_grade", "公路等级", self.cmb_grade)
+        self.cmb_trajectory = _new_combo(())
+        self.cmb_trajectory.addItem("自动寻优（贴外侧）", "auto")
+        self.cmb_trajectory.addItem("居中走线（桥梁）", "center")
+        self.cmb_trajectory.setCurrentIndex(0)
+        self.cmb_trajectory.setToolTip(
+            "自动寻优：在车道内选可通过的走行半径，贴近实际驾驶；"
+            "居中走线：车辆沿道路中心线，适用于小半径弯桥、独柱墩桥梁。")
+        self._add_row(form, "trajectory_mode", "走线方式", self.cmb_trajectory)
         self._add_edits(form, _ARC_FIELDS, self._arc_edits)
         self._add_edits(form, _RIGHT_FIELDS, self._right_edits)
         self.cmb_clearance_mode = _new_combo(())
@@ -453,7 +514,8 @@ class MainWindow(QMainWindow):
         if is_arc:
             inactive.update(("turn_direction", *self._right_edits))
         else:
-            inactive.update(("highway_grade", "tr_track_width", *self._arc_edits))
+            inactive.update(("highway_grade", "tr_track_width",
+                             "trajectory_mode", *self._arc_edits))
         if self.cmb_turn_direction.currentText() != "左转":
             inactive.update(("W_section", "W_lturn"))
         if hydraulic:
@@ -468,6 +530,19 @@ class MainWindow(QMainWindow):
         if self.cmb_clearance_mode.currentData() != "obstacle":
             inactive.update(("vertical_clearance", "clearance_structure_type"))
         return inactive
+
+    def _focus_invalid_field(self, message):
+        """按校验错误里的字段中文名定位并聚焦对应输入框，减少来回找字段。"""
+        for edits in (self.edits, self._arc_edits, self._right_edits):
+            for key, edit in edits.items():
+                if not edit.isVisible():
+                    continue
+                name = edit.accessibleName()
+                if name and name in message:
+                    edit.setFocus()
+                    if isinstance(edit, QLineEdit):
+                        edit.selectAll()
+                    return
 
     def _sync_inputs(self):
         inactive = self._inactive_fields()
@@ -484,6 +559,24 @@ class MainWindow(QMainWindow):
             "QLabel {"
             f"background-color: {bg}; color: {fg}; border-radius: 7px;"
             "padding: 4px 8px; font-size: 9pt; font-weight: 700;}")
+        verdict, vbg, vfg = self._VERDICT_BANNER_STYLE.get(
+            state, self._VERDICT_BANNER_STYLE["none"])
+        self.verdict_banner.setText(verdict)
+        self.verdict_banner.setStyleSheet(
+            "QLabel {"
+            f"background-color: {vbg}; color: {vfg}; border-radius: 8px;"
+            "padding: 6px 10px; font-size: 14pt; font-weight: 700;}")
+        hint = getattr(self.cur_result, "reverse", None) if self.cur_result else None
+        self.reverse_label.setVisible(bool(hint))
+        if hint:
+            self.reverse_label.setText(
+                ("建议：" + hint["detail"]) if hint.get("possible")
+                else ("不通过原因：" + hint.get("reason", "")))
+            tone = "#2a6f4e" if hint.get("possible") else "#a12435"
+            self.reverse_label.setStyleSheet(
+                "QLabel#ReverseHint {"
+                f"background-color: #eef4fb; color: {tone}; border-radius: 6px;"
+                "padding: 5px 8px; font-size: 9pt; font-weight: 500;}")
 
     def _refresh_metrics(self):
         road_type = self.cmb_road.currentText()
@@ -584,7 +677,7 @@ class MainWindow(QMainWindow):
         tractor = TractorParams(
             wheelbase=field("tr_wheelbase", 1.0),
             max_steering_angle_deg=field("tr_max_steering_angle_deg", 45.0),
-            width=field("tr_width", 1.0),
+            width=field("tr_width", 2.5),
             track_width=field("tr_track_width", optional=True),
             fifth_wheel_pos=field("tr_fifth_wheel_pos", 0.0),
         )
@@ -603,7 +696,9 @@ class MainWindow(QMainWindow):
             road_fields["clearance_structure_type"] = structure
         if road_type == "圆弧弯道":
             road = RoadParams(arc=ArcCorner(outer_radius=self._f_arc("outer_radius"),
-                                            lane_width=self._f_arc("lane_width")), **road_fields)
+                                            lane_width=self._f_arc("lane_width"),
+                                            trajectory_mode=self.cmb_trajectory.currentData()),
+                              **road_fields)
         else:
             direction = self.cmb_turn_direction.currentText()
             left_widths = {
@@ -625,6 +720,7 @@ class MainWindow(QMainWindow):
         try:
             bundle = self.collect_bundle()
         except ValueError as e:
+            self._focus_invalid_field(str(e))
             QMessageBox.warning(self, "输入错误", f"参数采集/校验失败：\n{e}")
             return
         inactive = self._inactive_fields()
@@ -637,15 +733,18 @@ class MainWindow(QMainWindow):
         self.set_status_badge("running")
         self.lbl_status.repaint()
         self.btn_calc.setEnabled(False)
+        self.btn_calc.setText("检验中，请稍候…")
+        QApplication.processEvents()
         QApplication.setOverrideCursor(Qt.WaitCursor)
         try:
-            res = run_scene(bundle)
+            res = run_scene(bundle, with_reverse=True)
         except Exception as e:
             self.set_status_badge("none")
             QMessageBox.critical(self, "仿真失败", f"弯道通过性仿真出错：\n{e}")
             return
         finally:
             self.btn_calc.setEnabled(True)
+            self.btn_calc.setText("运行弯道检验")
             QApplication.restoreOverrideCursor()
         res.user_meta = model_data
         self.cur_result = res
@@ -816,6 +915,7 @@ class MainWindow(QMainWindow):
         d["road_type"] = self.cmb_road.currentText()
         d["turn_direction"] = self.cmb_turn_direction.currentText()
         d["highway_grade"] = self.cmb_grade.currentText()
+        d["trajectory_mode"] = self.cmb_trajectory.currentData()
         d["vertical_clearance_mode"] = self.cmb_clearance_mode.currentData()
         d["clearance_structure_type"] = self.cmb_clearance_structure.currentText()
         for k, ed in self._arc_edits.items():
@@ -841,6 +941,8 @@ class MainWindow(QMainWindow):
         ):
             index = combo.findText(str(d.get(key, default)))
             combo.setCurrentIndex(index if index >= 0 else combo.findText(default))
+        traj = self.cmb_trajectory.findData(d.get("trajectory_mode", "auto"))
+        self.cmb_trajectory.setCurrentIndex(traj if traj >= 0 else 0)
         mode = self.cmb_clearance_mode.findData(d.get("vertical_clearance_mode", "unknown"))
         self.cmb_clearance_mode.setCurrentIndex(mode if mode >= 0 else 0)
         self._sync_inputs()

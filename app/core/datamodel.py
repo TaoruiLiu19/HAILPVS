@@ -73,6 +73,9 @@ class ArcCorner(BaseModel):
     """圆弧弯道：R_min = 最大扫空半径。"""
     outer_radius: float = Field(gt=0, description="道路外半径(m)，内半径 = 外半径 − 车道宽")
     lane_width: float = Field(gt=0, description="车道宽度(m)")
+    trajectory_mode: Literal["auto", "center"] = Field(
+        "auto", description="走线方式：auto=在车道内寻优走行半径（贴外侧，实际驾驶常用）；"
+                            "center=固定沿道路中心线（桥梁/独柱墩等需居中场景）")
 
     @model_validator(mode="after")
     def _check_inner_radius(self):

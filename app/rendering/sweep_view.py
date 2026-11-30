@@ -442,9 +442,12 @@ def _build_classic(res: SweepScenarioResult, figsize):
         _x, _y, geom, trailer_geom, cargo_geom = frame[:5]
         axle_geoms = frame[5] if len(frame) > 5 else None
         geoms = geom.geoms if geom.geom_type == "MultiPolygon" else [geom]
-        # 牵引车（合并几何最后一个组件）
+        # 牵引车：机械车在合并几何最后一个组件；液压车在第 7 项绘图几何
         if len(geoms) >= 2:
             _plot_ring(ax, list(geoms[-1].exterior.coords), VEHICLE_COLOR, 1.1)
+        elif len(frame) > 6 and frame[6] is not None:
+            _plot_ring(ax, list(frame[6].exterior.coords), VEHICLE_COLOR, 1.1)
+            _draw_hydraulic_towing(ax, frame, VEHICLE_COLOR)
         # 挂车车板
         _plot_ring(ax, list(trailer_geom.exterior.coords), VEHICLE_COLOR, 1.1)
         # 液压车轴线层（仅当此帧携带 axle_geoms）
@@ -668,6 +671,8 @@ def _build_classic(res: SweepScenarioResult, figsize):
         Line2D([0], [0], color=CARGO_COLOR, lw=1.2, label="货物轮廓"),
     ]
     if any(len(f) > 5 and f[5] for f in res.vehicle_frames):
+        handles.append(Line2D([0], [0], color=VEHICLE_COLOR, lw=1.3,
+                              label="液压车牵引车 / 牵引杆（示意）"))
         handles.append(Line2D([0], [0], color=AXLE_COLOR, lw=1.1,
                               label="液压车轴线/转向轮（δ 朝瞬心）"))
         handles.append(Line2D([0], [0], color=AXLE_COLOR, lw=0.9, ls=(0, (7, 3)),
@@ -675,6 +680,7 @@ def _build_classic(res: SweepScenarioResult, figsize):
     if scene == "arc":
         handles.append(Line2D([0], [0], color=DIM_COLOR, lw=0.9,
                               label="道路曲线内 / 外缘半径"))
+        handles.append(Line2D([0], [0], color="#667b90", ls=":", label="道路中心线"))
     else:
         handles.append(Line2D([0], [0], color=DIM_COLOR, lw=0.9, ls=(0, (6, 2)),
                               label="交角 / 内角半径 构造线"))
@@ -711,6 +717,7 @@ def _build_classic(res: SweepScenarioResult, figsize):
                  family="Microsoft YaHei", color="#000000")
     ax.set_xlabel("X (m)", fontsize=10, color="#666666")
     ax.set_ylabel("Y (m)", fontsize=10, color="#666666")
+    _draw_road_centerline(ax, res)
     return fig, ax
 
 
@@ -725,6 +732,31 @@ _OV_TOLERANCE = "#967246"
 _OV_FONT = "Microsoft YaHei"
 
 
+def _draw_road_centerline(ax, res):
+    if res.scene != "arc":
+        return
+    m = res.metrics
+    radius = m["r_centerline"]
+    cx, cy = m["turn_center"]
+    angle = math.radians(m["turn_deg"])
+    points = [(cx + radius, cy - 6)]
+    points += [(cx + radius * math.cos(angle * i / 100),
+                cy + radius * math.sin(angle * i / 100)) for i in range(101)]
+    points.append((points[-1][0] - 6 * math.sin(angle), points[-1][1] + 6 * math.cos(angle)))
+    ax.plot(*zip(*points), color="#667b90", lw=.85, ls=":", zorder=3)
+
+
+def _draw_hydraulic_towing(ax, frame, color):
+    towing = frame[5].get("towing")
+    if towing is None:
+        return
+    ax.plot(*zip(*towing["drawbar"]), color=color, lw=1.8, marker="o", ms=2, zorder=8)
+    _draw_polygons(ax, towing["cab"], fc="white", ec=color, lw=1.2, zorder=8)
+    _draw_polygons(ax, towing["windshield"], fc="#86b9df", ec=color, lw=.5, zorder=9)
+    for wheel in towing["wheels"]:
+        _draw_polygons(ax, wheel, fc=color, ec=color, lw=.5, zorder=9)
+
+
 def draw_overview_pose(ax, frame, hydraulic):
     """画出一个仿真姿态，并返回可在回放中替换的图元。"""
     patch_start, line_start = len(ax.patches), len(ax.lines)
@@ -736,6 +768,11 @@ def draw_overview_pose(ax, frame, hydraulic):
     if not hydraulic and body.geom_type == "MultiPolygon":
         _draw_polygons(ax, body.geoms[-1], facecolor=_OV_INK, edgecolor=_OV_INK,
                        linewidth=1.2, alpha=0.80, zorder=7)
+    elif hydraulic and len(frame) > 6 and frame[6] is not None:
+        # 液压车车头：纯绘图几何（第 7 项），不参与扫空与判定
+        _draw_polygons(ax, frame[6], facecolor=_OV_INK, edgecolor=_OV_INK,
+                       linewidth=1.2, alpha=0.80, zorder=7)
+        _draw_hydraulic_towing(ax, frame, _OV_INK)
     if hydraulic and len(frame) > 5 and frame[5]:
         axle = frame[5]
         for _, x, y, turn, half_track, _ in axle["axles"]:
@@ -881,7 +918,9 @@ def build_playback_figure(res, figsize=(12, 9)):
     scope = "液压轴线板车 · 全轮转向（板车及货物）" if res.hydraulic else "机械挂车 · 牵引车与挂车铰接尾随"
     fig.text(0.055, 0.959, f"{scenario}  /  扫掠回放", color=_OV_INK,
              family=_OV_FONT, fontsize=25, weight="bold", va="top")
-    fig.text(0.055, 0.905, scope, color=_OV_MUTED, family=_OV_FONT, fontsize=15, va="top")
+    if res.scene == "arc":
+        scope += f" · 外移 {m['trajectory_offset']:.2f} m"
+    fig.text(0.055, 0.905, scope, color=_OV_MUTED, family=_OV_FONT, fontsize=13, va="top")
     badge_color = "#80551b" if res.pending else "#23664d" if res.pass_ok else OVERRUN_COLOR
     fig.text(0.942, 0.945, res.verdict, color=badge_color, family=_OV_FONT, fontsize=16,
              weight="bold", ha="right", va="top",
@@ -903,11 +942,16 @@ def build_playback_figure(res, figsize=(12, 9)):
         handles.append(Line2D([0], [0], color=_OV_CARGO, ls="--", label="外伸货物扫掠"))
     if res.hydraulic:
         handles.append(Line2D([0], [0], color=AXLE_COLOR, lw=1.5, label="液压转向轮"))
+        handles.append(Patch(fc=_OV_INK, ec=_OV_INK, label="牵引车（示意）"))
     else:
         handles.append(Patch(fc=_OV_INK, ec=_OV_INK, alpha=0.8, label="牵引车"))
     _draw_travel_direction(ax, res)
+    _draw_road_centerline(ax, res)
+    if res.scene == "arc":
+        handles.append(Line2D([0], [0], color="#667b90", ls=":", label="道路中心线"))
 
-    x0, x1, y0, y1 = _extents(res.road, res.swept)
+    heads = [f[6] for f in res.playback_frames if len(f) > 6]
+    x0, x1, y0, y1 = _extents(res.road, res.swept, *heads)
     pad = 0.06 * max(x1 - x0, y1 - y0)
     ax.set_xlim(x0 - pad, x1 + pad)
     ax.set_ylim(y0 - pad, y1 + pad)

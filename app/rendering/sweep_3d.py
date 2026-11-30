@@ -60,6 +60,8 @@ def _draw_vehicles(ax, res):
     deck_z = res.metrics["deck_height"]
     cargo_top = res.metrics["total_height"]
     tractor_z = res.metrics["tractor_height"]
+    if res.hydraulic and tractor_z <= 0:
+        tractor_z = 3.0  # 缺少车头高度时采用展示用高度，图例标为示意。
     # 将所有三维面交给同一个 collection，旋转时按观察方向排序。
     faces, fills, edges, steering = [], [], [], []
     for frame in res.vehicle_frames:
@@ -71,16 +73,33 @@ def _draw_vehicles(ax, res):
         edges.extend([_INK] * len(plate) + [_CARGO_EDGE] * len(load))
         if res.hydraulic and len(frame) > 5 and frame[5]:
             steering.extend(_steering_lines(frame[5]))
+            towing = frame[5].get("towing")
+            if towing:
+                ax.plot(*zip(*towing["drawbar"]), zs=deck_z * .5, color=_INK, lw=1.8)
+        # 牵引车：机械车取合并几何末项；液压车取第 7 项纯绘图几何
+        tractor = None
         if not res.hydraulic and body.geom_type == "MultiPolygon":
             tractor = body.geoms[-1]
+        elif res.hydraulic and len(frame) > 6 and frame[6] is not None:
+            tractor = frame[6]
+        if tractor is not None:
             if tractor_z > 0:
-                cab = _prism_faces(tractor, 0, tractor_z)
+                chassis_top = tractor_z * .35 if res.hydraulic else tractor_z
+                cab = _prism_faces(tractor, 0, chassis_top)
                 faces.extend(cab)
                 fills.extend([_INK] * len(cab))
                 edges.extend([_INK] * len(cab))
+                if res.hydraulic and frame[5].get("towing"):
+                    cabin = _prism_faces(frame[5]["towing"]["cab"], chassis_top, tractor_z)
+                    faces.extend(cabin)
+                    fills.extend([_INK] * len(cabin))
+                    edges.extend([_INK] * len(cabin))
             else:
                 _plane(ax, tractor, facecolor="#d5e1ee", edgecolor=_INK,
                        linestyle="--", linewidth=1.1, zorder=5)
+                if res.hydraulic and frame[5].get("towing"):
+                    _plane(ax, frame[5]["towing"]["cab"], facecolor="white",
+                           edgecolor=_INK, linewidth=1.1, zorder=6)
     if steering:
         ax.add_collection3d(art3d.Line3DCollection(steering, colors=_AXLE, linewidths=1.45,
                                                   zorder=5))
@@ -105,6 +124,14 @@ def _draw_ground(ax, res):
         label = "容差内侵入" if ok else "超限区域"
         overrun_legend[label] = Patch(fc=fill, ec=color, label=label)
     path = res.travel_path
+    if res.scene == "arc":
+        m = res.metrics
+        radius = m["r_centerline"]
+        cx, cy = m["turn_center"]
+        angle = math.radians(m["turn_deg"])
+        points = [(cx + radius * math.cos(angle * i / 100),
+                   cy + radius * math.sin(angle * i / 100)) for i in range(101)]
+        ax.plot(*zip(*points), zs=0, color=_MUTED, ls=":", lw=.85)
     if len(path) > 1:
         xs, ys = zip(*path)
         ax.plot(xs, ys, zs=0, color=_INK, lw=0.95, ls="--", zorder=4)
@@ -119,12 +146,14 @@ def _draw_ground(ax, res):
 
 
 def _set_view_limits(ax, res):
-    bounds = [g.bounds for g in (res.road, res.swept) if g is not None and not g.is_empty]
+    heads = [f[6] for f in res.vehicle_frames if len(f) > 6]
+    bounds = [g.bounds for g in (res.road, res.swept, *heads) if g is not None and not g.is_empty]
     x0 = min(b[0] for b in bounds)
     y0 = min(b[1] for b in bounds)
     x1 = max(b[2] for b in bounds)
     y1 = max(b[3] for b in bounds)
-    z1 = max(res.metrics["total_height"], res.metrics["tractor_height"]) * 1.35
+    display_tractor_height = res.metrics["tractor_height"] or (3.0 if res.hydraulic else 0.0)
+    z1 = max(res.metrics["total_height"], display_tractor_height) * 1.35
     pad = 0.04 * max(x1 - x0, y1 - y0)
     xlim = (x0 - pad, x1 + pad)
     if res.metrics.get("turn_direction") == "右转":
@@ -156,6 +185,8 @@ def build_3d_figure(res, figsize=(12, 10)):
     m = res.metrics
     corner = "圆弧弯道" if res.scene == "arc" else f"直角弯道 · {m['turn_direction']}"
     vehicle_type = "液压轴线板车全轮转向" if res.hydraulic else "机械挂车铰接尾随"
+    if res.scene == "arc":
+        vehicle_type += f" · 外移 {m['trajectory_offset']:.2f} m"
     fig.text(.055, .953, f"{corner} / 三维扫掠", ha="left", va="top",
              family=_FONT, color=_INK, weight="bold", fontsize=23)
     fig.text(.055, .900, f"{vehicle_type}  ·  平面扫掠投影与车货外廓", ha="left", va="top",
@@ -175,6 +206,7 @@ def build_3d_figure(res, figsize=(12, 10)):
         handles.append(Line2D([0], [0], color=_CARGO_EDGE, ls="--", label="外伸货物扫掠"))
     if res.hydraulic:
         handles.append(Line2D([0], [0], color=_AXLE, lw=1.4, label="转向轴及轮向"))
+        handles.append(Patch(fc=_INK, label="牵引车（示意）"))
     elif m["tractor_height"] > 0:
         handles.append(Patch(fc=_INK, label="牵引车"))
     else:
