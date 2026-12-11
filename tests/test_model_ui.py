@@ -378,6 +378,7 @@ def test_example_menu_loads_all_expected_bend_cases(monkeypatch, tmp_path):
         21: ("arc", True, "不通过", "transition_road_ok", True),
         22: ("arc", True, "通过", "outer_clearance_ok", True),
         23: ("right_angle", False, "通过", "radius_refinement_selected", True),
+        24: ("right_angle", True, "通过", "steering_ok", True),
     }
     try:
         menu_actions = [
