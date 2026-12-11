@@ -16,7 +16,7 @@ from pydantic import ValidationError
 from app.core.datamodel import (InputBundle, CargoParams, TrailerParams,
                                 TractorParams, RoadParams, ArcCorner,
                                 RightAngleCorner)
-from app.core.passability import _ra_radius_candidates, run_scene
+from app.core.passability import _measure_playback_clearance, _ra_radius_candidates, run_scene
 from app.core.grade import (classify, TABLE_4_3_1, arch_lookup_apply)
 from app.core.kinematics import (TractorTrailerKinematics, build_trajectory_geoms, hydraulic_turn_radii,
                                  axle_steering_geoms,
@@ -28,6 +28,23 @@ from app.core.mechanical_wheels import mechanical_axles
 from app.core.trajectory_validation import reference_trajectory
 from config import (AXLE_STEER_ABS_LIMIT_DEG, MIN_TURN_ANGLE_DEG,
                     TURN_SAFE_CLEARANCE_B12)
+
+
+def test_playback_clearance_finds_an_unsampled_peak_and_measures_shallower_frames():
+    from shapely.geometry import box
+
+    road = box(0, 0, 10, 10)
+    cargo = box(1, 1, 2, 2)
+    depths = [.5] * 24
+    depths[7] = depths[14] = 2.
+    depths[20] = .25
+    frames = [(0, 0, deck, deck, cargo) for deck in (box(1, 8, 2, 10 + depth) for depth in depths)]
+    best, by_frame = _measure_playback_clearance(frames, road)
+    assert best.frame == 7 and best.meters == pytest.approx(-2.)
+    assert len(by_frame) == len(frames)
+    assert by_frame[0].meters == pytest.approx(-.5)
+    assert by_frame[20].meters == pytest.approx(-.25)
+    assert by_frame[14].road_point[1] == pytest.approx(10.)
 
 
 def _tractor():

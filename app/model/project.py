@@ -5,7 +5,13 @@
 """
 import json
 
+from pydantic import TypeAdapter
+
+from app.core.datamodel import RoadObstacleList
 from config import MODEL_SUFFIX
+
+
+OBSTACLE_ADAPTER = TypeAdapter(RoadObstacleList)
 
 
 def load_model(path):
