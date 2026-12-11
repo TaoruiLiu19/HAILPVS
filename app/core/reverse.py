@@ -52,13 +52,16 @@ def _non_width_blocker(bundle: InputBundle, res: SweepScenarioResult) -> str | N
         detail = f"净空间隙 {gap:.3f} m" if isinstance(gap, (int, float)) else "净空间隙不足"
         return f"顶部净空不足：{detail}，低于结构要求。需改善净空或降低车货总高，加宽道路不改变高度净空。"
     if m.get("steering_ok") is False:
-        need, allow = m.get("B1_2_theta_required_deg"), m.get("B1_2_theta_max_deg")
+        need = m.get("steering_required_deg", m.get("B1_2_theta_required_deg"))
+        allow = m.get("steering_limit_deg", m.get("B1_2_theta_max_deg"))
         detail = (f"所需转角 {need:.2f}° 超过允许 {allow:g}°"
                   if need is not None and allow is not None else "所需转角超过挂车允许转角")
-        return detail + "。需改用转向能力更强的挂车或增大弯道半径，加宽道路无法解决。"
+        return detail + "。需提高车组转向能力或增大弯道半径，加宽道路无法解决。"
     if m.get("sim_unstable"):
-        return ("走行半径超出铰接尾随模型适用范围（车板长不小于走行半径），"
-                "车尾越过转弯圆心，仿真量测已失效。该工况需更换车辆或增大半径后复核。")
+        if res.full_trailer:
+            return "走行半径下无法形成全挂车稳态圆周走行，需增大走行半径后复核。"
+        return ("走行半径不大于牵引销至挂车转动中心轴的距离，超出机械半挂稳态校核范围。"
+                "该工况需更换车辆或增大半径后复核。")
     if m.get("split_error"):
         return f"路口扫空校核未完成（{m['split_error']}），需核查输入与路口几何。"
     return None
@@ -68,7 +71,7 @@ def _arc_pass_at(bundle: InputBundle, lane: float) -> bool:
     """在给定车道宽下重跑圆弧场景（外半径不变），只看是否通过。"""
     trial = bundle.model_copy(deep=True)
     trial.road.arc.lane_width = lane
-    return bool(run_arc_scene(trial).pass_ok)
+    return bool(run_arc_scene(trial, with_playback_clearance=False).pass_ok)
 
 
 def _reverse_arc(bundle: InputBundle, res: SweepScenarioResult) -> dict:
@@ -145,7 +148,7 @@ def _reverse_right_angle(bundle: InputBundle, res: SweepScenarioResult) -> dict:
         else:
             trial.road.right_angle.entry_width = w
             trial.road.right_angle.exit_width = w
-        return bool(run_right_angle_scene(trial).pass_ok)
+        return bool(run_right_angle_scene(trial, with_playback_clearance=False).pass_ok)
 
     if evaluate(target):
         achieved = target
@@ -186,8 +189,7 @@ def attach_reverse_solution(bundle: InputBundle, res: SweepScenarioResult) -> di
     if blocker is None:
         info = (_reverse_arc(bundle, res) if res.scene == "arc"
                 else _reverse_right_angle(bundle, res))
-        if info.get("possible"):
-            info["kind"] = "width"
+        info["kind"] = "width" if info.get("possible") else "blocker"
     else:
         info = {"possible": False, "reason": blocker, "kind": "blocker"}
 

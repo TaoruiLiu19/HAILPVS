@@ -40,10 +40,10 @@ exit /b 1
 echo [INFO] Using: %PY%
 %PY% -V
 
-rem --- dependency self-check; only install when something is missing ---
-%PY% -c "import PyQt5, shapely, docx, matplotlib, numpy, scipy; from pydantic import model_validator" >nul 2>&1
+rem --- dependency self-check; install when a required API is unavailable ---
+%PY% -c "import PyQt5, docx, matplotlib, numpy, scipy, ezdxf; from shapely import constrained_delaunay_triangles; from pydantic import model_validator" >nul 2>&1
 if errorlevel 1 (
-    echo [INFO] Missing dependencies, installing via pip...
+    echo [INFO] Missing or outdated dependencies, installing via pip...
     %PY% -m pip install -r requirements.txt
     if errorlevel 1 (
         echo [ERROR] Failed to install dependencies.

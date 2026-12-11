@@ -1,12 +1,10 @@
 """多刚体运动学模型：牵引车(单车模型) + 挂车(铰接约束)。
 
-采用经典铰接单车模型：
-  牵引车后轴中心为状态点 (x, y, θ)，转向角 δ。
-  挂车与牵引车在鞍座(第五轮)处铰接，挂车航向 ψ 由铰接点速度约束更新：
-    ψ̇ = v · sin(θ - ψ) / L_trailer_loop
-  挂车参考后点 = 鞍座 - L_loop·(cosψ, sinψ)。
+牵引车后轴沿等曲率圆弧或直线走行。挂车与牵引车在鞍座处铰接，
+由鞍座速度和挂车转动中心轴的无侧滑约束确定挂车航向。
 """
 from __future__ import annotations
+from dataclasses import dataclass
 import math
 
 from config import (MIN_TURN_ANGLE_DEG, AXLE_STEER_ABS_LIMIT_DEG,
@@ -17,6 +15,8 @@ from .datamodel import InputBundle
 def _axle_tire_count(trailer) -> int:
     """每轴轮胎数（绘图层示意，第六章图式）。"""
     from config import TRAILER_TIRE_PER_AXLE
+    if trailer.column_count > 1:
+        return 2 * trailer.column_count
     return int(TRAILER_TIRE_PER_AXLE.get(trailer.trailer_type, 4))
 
 
@@ -32,13 +32,16 @@ def _rect_into(cx, cy, angle, length, width, pts_out):
         pts_out.append((wx, wy))
 
 
-class TractorTrailerKinematics:
-    """牵引车(单车模型) + 挂车(尾随点追逐)。
+def advance_axle(x, y, heading, distance, yaw):
+    """Advance the towing rear axle along the exact constant-curvature chord."""
+    half_yaw = yaw / 2
+    chord = distance * (math.sin(half_yaw) / half_yaw if half_yaw else 1.0)
+    return (x + chord * math.cos(heading + half_yaw),
+            y + chord * math.sin(heading + half_yaw), heading + yaw)
 
-    挂车参考点(车尾/尾随点)与鞍座间为刚性连杆，尾随点速度 = 牵引销速度
-    沿连杆方向的投影(无横向滑动)。该模型天然收敛，不会像纯 psi 积分那样
-    在定常转弯中振荡。
-    """
+
+class TractorTrailerKinematics:
+    """低速半挂运动学，以牵引车后轴与挂车转动中心轴描述姿态。"""
     def __init__(self, bundle: InputBundle):
         self.b = bundle
         tr = bundle.tractor
@@ -46,7 +49,10 @@ class TractorTrailerKinematics:
         self.wheelbase = tr.wheelbase
         self.max_delta = math.radians(tr.max_steering_angle_deg)
         self.fifth_wheel = tr.fifth_wheel_pos
-        self.loop_len = max(tl.kingpin_to_axle or tl.length, 1e-6)
+        self.tractor_body_length = self.wheelbase + 1.0 if tr.rear_overhang is None else tr.length
+        self.tractor_body_offset = 0.0 if tr.rear_overhang is None else tr.length / 2 - tr.rear_overhang
+        self.deck_offset_from_pin = tl.kingpin_setback - tl.length / 2
+        self.loop_len = max(tl.kingpin_to_axle or (tl.length - tl.kingpin_setback), 1e-6)
         self.env_w = max(tl.width, bundle.cargo.width)
         self.body_len = max(tl.length, bundle.cargo.length)
         self.x = 0.0
@@ -84,53 +90,70 @@ class TractorTrailerKinematics:
 
     def deck_center(self, psi):
         kx, ky = self.kingpin()
-        half_length = self.b.trailer.length / 2.0
-        return kx - half_length * math.cos(psi), ky - half_length * math.sin(psi)
+        return (kx + self.deck_offset_from_pin * math.cos(psi),
+                ky + self.deck_offset_from_pin * math.sin(psi))
 
     def footprint_poly(self, pts_out):
         """把整车(牵引车+挂车/货物)当前外轮廓矩形(4~8个顶点)追加进 pts_out。"""
         ps = self.psi()
         cx, cy = self.deck_center(ps)
         _rect_into(cx, cy, ps, self.body_len, self.env_w, pts_out)
-        _rect_into(self.x, self.y, self.theta, self.wheelbase + 1.0,
+        self.tractor_footprint(pts_out)
+
+    def tractor_footprint(self, pts_out):
+        """Append the same rear-axle-referenced body in steady and transient poses."""
+        x = self.x + self.tractor_body_offset * math.cos(self.theta)
+        y = self.y + self.tractor_body_offset * math.sin(self.theta)
+        _rect_into(x, y, self.theta, self.tractor_body_length,
                    self.b.tractor.width, pts_out)
+
+    def steady_radii(self, radius):
+        """Outer and inner radii of the three physical rectangles in a steady turn."""
+        pin_radius = math.hypot(radius, self.fifth_wheel)
+        if pin_radius <= self.loop_len:
+            raise ValueError("该半径下，挂车转动中心轴无法形成稳态圆周走行。")
+        axle_radius = math.sqrt((pin_radius - self.loop_len) * (pin_radius + self.loop_len))
+        deck, cargo, tractor = self.b.trailer, self.b.cargo, self.b.tractor
+        # Relative to the turn centre, the deck's longitudinal coordinate
+        # equals its offset from the trailer axle and its lateral one is the axle radius.
+        deck_offset = abs(self.loop_len + self.deck_offset_from_pin)
+        rectangles = (
+            (abs(self.tractor_body_offset), radius, self.tractor_body_length / 2, tractor.width / 2),
+            (deck_offset, axle_radius, deck.length / 2, deck.width / 2),
+            (deck_offset, axle_radius, cargo.length / 2, cargo.width / 2),
+        )
+        outer = max(math.hypot(x + length, y + width) for x, y, length, width in rectangles)
+        inner = min(math.hypot(max(0., x - length), max(0., y - width))
+                    for x, y, length, width in rectangles)
+        return outer, inner
 
     def update_step(self, delta, dt):
         self.delta = max(-self.max_delta, min(self.max_delta, delta))
-        v = self.v
-        if abs(self.delta) < 1e-9:
-            self.x += v * math.cos(self.theta) * dt
-            self.y += v * math.sin(self.theta) * dt
-        else:
-            ang_vel = v * math.tan(self.delta) / self.wheelbase
-            self.theta += ang_vel * dt
-            self.x += v * math.cos(self.theta) * dt
-            self.y += v * math.sin(self.theta) * dt
-        # 尾随点追逐：速度 = 牵引销速度沿连杆方向投影(无横向滑动)
-        kx, ky = self.kingpin()
-        dx, dy = kx - self.tx, ky - self.ty
-        dist = math.hypot(dx, dy)
-        if dist > 1e-12:
-            ux, uy = dx / dist, dy / dist
-            vx = v * math.cos(self.theta)
-            vy = v * math.sin(self.theta)
-            proj = vx * ux + vy * uy
-            self.tx += proj * ux * dt
-            self.ty += proj * uy * dt
-            # 刚性长度约束：重投影到链路长度
-            dx, dy = kx - self.tx, ky - self.ty
-            d = math.hypot(dx, dy)
-            if d > 1e-12:
-                self.tx = kx - self.loop_len * dx / d
-                self.ty = ky - self.loop_len * dy / d
+        distance = self.v * dt
+        curvature = math.tan(self.delta) / self.wheelbase
+        hitch_offset = self.fifth_wheel * curvature
+        beta = math.remainder(self.theta - self.psi(), math.tau)
+
+        def articulation_rate(angle):
+            # Hitch velocity per metre is u(θ) + eκ n(θ); project onto the trailer normal.
+            return curvature - (math.sin(angle) + hitch_offset * math.cos(angle)) / self.loop_len
+
+        k1 = articulation_rate(beta)
+        k2 = articulation_rate(beta + distance * k1 / 2)
+        k3 = articulation_rate(beta + distance * k2 / 2)
+        k4 = articulation_rate(beta + distance * k3)
+        beta += distance * (k1 + 2 * k2 + 2 * k3 + k4) / 6
+        self.x, self.y, self.theta = advance_axle(self.x, self.y, self.theta, distance, curvature * distance)
+        self.tx, self.ty = self._tail_along(self.theta - beta)
         return True
 
 
 def run_profile(kin: TractorTrailerKinematics, profile, v=2.0, dt=0.05,
-                draw_step=1, max_steps=40000, include_boundaries=False):
+                draw_step=1, max_steps=40000, include_boundaries=False, phase_ends=None):
     """按转向角时序推演，每段可用 (count, delta_rad, dt) 指定自己的步长。
 
     返回 (frames, kin)。frames 为采样帧，每帧 (x,y,theta,tx,ty)。
+    phase_ends 可收集每段最后一个采样帧的索引；保留精确切换帧时启用 include_boundaries。
     """
     def pose():
         return kin.x, kin.y, kin.theta, kin.tx, kin.ty
@@ -152,11 +175,13 @@ def run_profile(kin: TractorTrailerKinematics, profile, v=2.0, dt=0.05,
                     frames.append(pose())
             elif (step - 1) % draw_step == 0:
                 frames.append(pose())
+        if phase_ends is not None:
+            phase_ends.append(len(frames) - 1)
     return frames, kin
 
 
 def build_trajectory_geoms(kin: TractorTrailerKinematics, frames,
-                           sample_rate=1, b12=None):
+                           sample_rate=1, b12=None, *, mechanical_turn=None, towing_curvatures=None):
     """把帧序列恢复为完整位姿，逐帧构建外轮廓几何。
 
     机械车（b12=None）返回 5 元组：
@@ -166,6 +191,8 @@ def build_trajectory_geoms(kin: TractorTrailerKinematics, frames,
                      液压 b12 时=仅车板+货物包络，不含牵引车，用于包络计算）；
       trailer_geom   挂车车板独立矩形（绘制：蓝色车架）；
       cargo_geom     货物独立矩形（绘制：超宽/超长时黑色轮廓凸出车板可见）。
+      mechanical_turn 给出入弯帧、出弯帧与弧段曲率时，另附转向绘图数据。
+      前轴规定走线可通过 towing_curvatures 指定各帧的实际后轴曲率。
 
     液压车（传入 b12，D5/§4.5 直角弯复用瞬心）追加第 6 元 axle_geoms：
       (x, y, geom, trailer_geom, cargo_geom, axle_geoms)，供绘制各轴转向层；
@@ -200,8 +227,7 @@ def build_trajectory_geoms(kin: TractorTrailerKinematics, frames,
         rings_cg.append(cg_pts)
         if b12 is None:
             tb_pts = []
-            _km._rect_into(k.x, k.y, k.theta, k.wheelbase + 1.0,
-                           k.b.tractor.width, tb_pts)                     # 牵引车
+            k.tractor_footprint(tb_pts)
             rings_tb.append(tb_pts)
         extras.append((x0, y0, ps, cx, cy))
 
@@ -221,12 +247,24 @@ def build_trajectory_geoms(kin: TractorTrailerKinematics, frames,
             geom = shapely.multipolygons([geoms_env[idx], geoms_tb[idx]])
         if b12 is not None:
             tl = k.b.trailer
-            rho = b12["sweep_center_dist"]
-            na = max(int(tl.axle_count), 2)
+            rho = b12["turn_radius"] or b12["sweep_center_dist"] + tl.track_width / 2
+            na = tl.axle_count
             ax = axle_steering_geoms(cx, cy, ps, tl, rho, na=na)
             polys.append((x0, y0, geom, geoms_tr[idx], geoms_cg[idx],
                           {"psi": ps, "rho": rho, "axles": ax,
-                           "n_tires": _axle_tire_count(tl)}))
+                           "n_tires": _axle_tire_count(tl), "tire_columns": tl.column_count}))
+        elif mechanical_turn is not None or towing_curvatures is not None:
+            sample = idx * sample_rate
+            if towing_curvatures is None:
+                entry, leave, turn_curvature = mechanical_turn
+                curvature = turn_curvature if entry <= sample < leave else 0.
+            else:
+                curvature = towing_curvatures[sample]
+            _, _, heading, tx, ty = frames[sample]
+            pin = x0 + k.fifth_wheel * math.cos(heading), y0 + k.fifth_wheel * math.sin(heading)
+            polys.append((x0, y0, geom, geoms_tr[idx], geoms_cg[idx],
+                          {"psi": ps, "trailer_effective_axle": (tx, ty), "kingpin": pin,
+                           "towing_curvature": curvature}))
         else:
             polys.append((x0, y0, geom, geoms_tr[idx], geoms_cg[idx]))
     return polys
@@ -235,6 +273,17 @@ def build_trajectory_geoms(kin: TractorTrailerKinematics, frames,
 # =====================================================================
 # B.1.2 液压轴线挂车（多轴多轮液压悬挂挂车）闭式解
 # =====================================================================
+def _hydraulic_axle_offsets(trailer, count):
+    """Longitudinal stations from the deck centre, positive toward the front."""
+    span = (count - 1) * trailer.axle_spacing
+    first = span / 2
+    if trailer.front_overhang:
+        first = trailer.length / 2 - trailer.front_overhang
+    elif trailer.rear_overhang:
+        first = -trailer.length / 2 + trailer.rear_overhang + span
+    return tuple(first - i * trailer.axle_spacing for i in range(count))
+
+
 def hydraulic_turn_radii(bundle: InputBundle, turn_angle_theta=None,
                          actual_turn_radius=None):
     """按规范附录 B.1.2 闭式解求液压悬挂挂车的转弯半径、扫空宽度与转弯通道宽度。
@@ -306,6 +355,7 @@ def hydraulic_turn_radii(bundle: InputBundle, turn_angle_theta=None,
     # D2/D6/D9：θ 取值优先级 = 显式值 > 实际弯道半径反算 > 挂车轴结构最大转角
     theta_max_deg = min(float(tl.axle_max_steering_angle_deg),
                         AXLE_STEER_ABS_LIMIT_DEG)
+    r_center_min = d / (2.0 * math.tan(math.radians(theta_max_deg))) + track / 2.0
     theta_required_deg = None
     if turn_angle_theta is not None:
         theta_deg = min(max(float(turn_angle_theta), MIN_TURN_ANGLE_DEG), theta_max_deg)
@@ -317,6 +367,15 @@ def hydraulic_turn_radii(bundle: InputBundle, turn_angle_theta=None,
     else:
         theta_deg = theta_max_deg
     theta = math.radians(theta_deg)
+
+    offsets = _hydraulic_axle_offsets(tl, na)
+    active = ((i, abs(x)) for i, x in enumerate(offsets, start=1) if i not in locked)
+    limit_axle, limit_offset = max(active, key=lambda item: item[1], default=(None, 0.0))
+    geometry_r_min = track / 2 + limit_offset / math.tan(math.radians(theta_max_deg))
+    geometry_theta = None
+    if theta_required_deg is not None:
+        geometry_theta = (math.degrees(math.atan2(limit_offset, float(actual_turn_radius) - track / 2))
+                          if limit_offset else 0.0)
 
     # 动力机组长度 C（B.1.2-5 根号内横项 +C），界面未给时回退 config 缺省(默认 0 → 无 C)
     power_unit_len = float(getattr(tl, "power_unit_length", None)
@@ -354,6 +413,12 @@ def hydraulic_turn_radii(bundle: InputBundle, turn_angle_theta=None,
     active_count = len([i for i in range(1, na + 1) if i not in locked])
     if active_count < 2:
         warnings_.append("active 转向轴<2,回退规范基准")
+    if L * (na - 1) > tl.length:
+        warnings_.append("轴组跨度超出车板长度，需核实实车轴位。")
+    offset_locks = [str(a) for a in locked if abs(offsets[a - 1]) > 1e-9]
+    if offset_locks:
+        warnings_.append(f"第 {'、'.join(offset_locks)} 轴偏离车板转向中心，锁止时保持零转角。"
+                         "其轮向与圆弧切向的偏差需结合实车转向机构复核。")
     if _rmin_floored:
         warnings_.append(
             f"车货总宽 D<sub>总</sub>({w_total:g}m) 相对内侧轮迹半径 base({base:g}m) 过大,"
@@ -363,6 +428,10 @@ def hydraulic_turn_radii(bundle: InputBundle, turn_angle_theta=None,
         "R_in": r_min, "R_out": r_max,
         "W_swept": w_swept, "W_turn": w_turn,
         "R_vehicle_in": r_veh_in, "R_vehicle_out": r_veh_out,
+        "R_vehicle_center_min": r_center_min,
+        "steering_radius_min": max(r_center_min, geometry_r_min),
+        "steering_required_deg": (max(theta_required_deg, geometry_theta) if geometry_theta is not None else None),
+        "axle_required_deg": geometry_theta, "limiting_axle": limit_axle,
         "power_unit_len": power_unit_len,
         "base": base, "theta_deg": round(theta_deg, 4),
         "theta_required_deg": theta_required_deg, "theta_max_deg": theta_max_deg,
@@ -405,87 +474,49 @@ def hydraulic_rigid_sweep_radii(bundle: InputBundle, turn_radius: float):
 # =====================================================================
 # 阶段二：液压轴线挂车瞬心轨迹 + 多轴转向绘制（D5）
 # =====================================================================
-def axle_steering_geoms(base_x, base_y, psi, trailer, rho,
-                        na=None, locked_axles=None):
-    """绕瞬心转向的轴组几何（第六章定点转向，D5/D8 绘图用）。
+@dataclass(frozen=True, slots=True)
+class HydraulicAxlePose:
+    number: int
+    x: float
+    y: float
+    half_track: float
+    locked: bool
+    inner_required: float
+    outer_required: float
+    inner_drawn: float
+    outer_drawn: float
+    longitudinal_offset: float
+    radius: float
+    turn_limit: float
+    tire_width: float | None = None
+    tire_diameter: float | None = None
+    tire_center_span: float | None = None
 
-    局部车板坐标系：纵轴 e=航向、横轴 n=航向左侧、瞬心在弯内侧(−n)方距纵轴 rho。
-    base 为**车板中心** (base_x, base_y)；第 i 轴位于其前向后偏移
-    offset_i = length/2 − front_overhang − (i−1)·spacing（即自车板前端向后
-    front_overhang+(i−1)·spacing 处），与车板矩形几何一致（D7/D8，轴位精确到
-    瞬心坐标并随 coupling 定位）。
-    转向角 δ_i（度）按瞬心几何：δ_i = atan( (a_i − a_center)/rho )，其中
-    a_i 为该轴到轴组中心的纵向差 —— 首/末轴转角最大且方向相反，指向瞬心；
-    锁死轴 δ=0；非锁死轴受 ±axle_max_steering_angle_deg 钳制。
 
-    返回 [(轴序号, 轴中点(cx,cy), δ_i°, 轮距半宽, 是否锁死), ...]（仅绘制用，
-    全部轴按 na 计算，不再有未实现的 want 过滤参数）。
-    """
-    if na is None:
-        na = max(int(trailer.axle_count), 2)
-    lock = {int(a) for a in (locked_axles if locked_axles is not None
-                             else trailer.locked_axles) if 1 <= int(a) <= na}
-    spacing = float(trailer.axle_spacing)
-    half_track = float(trailer.track_width) / 2.0
-    max_delta = min(float(trailer.axle_max_steering_angle_deg),
-                    AXLE_STEER_ABS_LIMIT_DEG)
-
-    active = [i for i in range(1, na + 1) if i not in lock] or [1]
-    first, last = min(active), max(active)
-    # 纵向坐标(向后为正, 首 active 轴=0)：仅用于瞬心转向角计算
-    pos = {i: (i - first) * spacing for i in range(1, na + 1)}
-    a_center = (pos[first] + pos[last]) / 2.0
-
-    ca, sa = math.cos(psi), math.sin(psi)
-    half_len = float(trailer.length) / 2.0
-    front_oh = float(trailer.front_overhang)
-    rear_oh = float(trailer.rear_overhang)
-
-    # 绘制三组代表轴（第六章图式）：一组靠近车头、一组居中、一组靠近车尾。
-    # 界面仅提供 车板长/轴数/轴距（无前/后悬），故默认把三组分铺到车板前/中/后段，
-    # 各组各内收 1m；仅当显式给出前/后悬时才按悬长锚定。
-    _INSET = 1.0
-    front_off = half_len - (front_oh if front_oh > 0.0 else _INSET)
-    rear_off = -(half_len - (rear_oh if rear_oh > 0.0 else _INSET))
-    mid_off = (front_off + rear_off) / 2.0
-
-    mid_i = (na + 1) // 2
-    auto_midlock = (na % 2 == 1) and (mid_i not in lock)
-
-    # 三组：首(first→前)/中(mid_i)/末(last→后)；na 过小(首中末重合)时去重
-    keys = []
-    for k in (first, mid_i, last):
-        if k not in keys:
-            keys.append(k)
-
+def axle_steering_geoms(base_x, base_y, psi, trailer, rho, na=None, locked_axles=None):
+    """Draw every axle at its actual pitch. Rho is the centre path radius in metres."""
+    na = trailer.axle_count if na is None else na
+    locked = set(trailer.locked_axles if locked_axles is None else locked_axles)
+    half_track = trailer.track_width / 2
+    limit = min(trailer.axle_max_steering_angle_deg, AXLE_STEER_ABS_LIMIT_DEG)
+    ux, uy = math.cos(psi), math.sin(psi)
     all_axles = []
-    for i in keys:
-        if i == first:
-            off = front_off       # 前
-        elif i == last:
-            off = rear_off        # 后
-        else:
-            off = mid_off         # 中
-        cx = base_x + off * ca
-        cy = base_y + off * sa
-        # 中间组是枢轴中心行 → δ=0（奇轴中间=自动闭锁、偶轴中间=枢轴不转向）；
-        # 首/末组按瞬心几何偏转（前正后负）；锁死轴 δ=0 并标记。
-        if i in lock:
-            theta_i, is_lock = 0.0, True
-        elif i == mid_i and i != first and i != last:
-            theta_i, is_lock = 0.0, auto_midlock
-        else:
-            d = math.degrees(math.atan((a_center - pos[i]) / max(rho, 1e-6)))
-            d = max(-max_delta, min(max_delta, d))
-            theta_i, is_lock = d, False
-        all_axles.append((i, cx, cy, theta_i, half_track, is_lock))
+    for i, offset in enumerate(_hydraulic_axle_offsets(trailer, na), start=1):
+        is_locked = i in locked or abs(offset) < 1e-9
+        inner = math.degrees(math.atan2(offset, rho - half_track)) if offset else 0.
+        outer = math.degrees(math.atan2(offset, rho + half_track)) if offset else 0.
+        all_axles.append(HydraulicAxlePose(
+            i, base_x + offset * ux, base_y + offset * uy, half_track, is_locked,
+            inner, outer, 0. if is_locked else min(limit, max(-limit, inner)),
+            0. if is_locked else min(limit, max(-limit, outer)), offset, rho, math.radians(limit),
+            trailer.tire_width, trailer.tire_diameter, trailer.tire_center_span))
     return all_axles
 
 
 def hydraulic_arc_trajectory(bundle: InputBundle, b12, radius, turn_deg,
                              straight=6.0, dt=0.05, draw_step=8,
                              center=(0.0, 0.0), *, max_step=None,
-                             include_envelope=True, exit_straight=None):
+                             include_envelope=True, exit_straight=None, turn_frames=None):
     """液压轴线挂车专属刚性圆周轨迹（D5：行为区分可视化）。
 
     整车刚体绕转弯圆心 O 以 radius 为半径做匀速圆周运动（无铰接尾摆），
@@ -494,13 +525,17 @@ def hydraulic_arc_trajectory(bundle: InputBundle, b12, radius, turn_deg,
 
     返回 (vgeoms, swept)。vgeoms 元素为 6 元组：
       (x, y, geom, trailer_geom, cargo_geom, axle_geoms)
-    axle_geoms = {"psi": ψ, "rho": rho, "axles": [(idx,cx,cy,δ°,半轮距,锁死),...]}
+    axle_geoms 带航向、车板中心走行半径、所需和允许转角，以及所有轴的绘图数据。
+    直道段瞬心在无穷远，所需转角为零。
     机械车不调用本函数，仍走 build_trajectory_geoms 铰接尾随。
     """
     tl = bundle.trailer
     R = float(radius)
-    rho = float(b12["sweep_center_dist"])          # D5 瞬心横向偏距≈base
-    na = max(int(tl.axle_count), 2)
+    if b12["turn_radius"] != R:
+        b12 = hydraulic_turn_radii(bundle, actual_turn_radius=R)
+    required = b12["steering_required_deg"]
+    allowed = b12["theta_max_deg"]
+    na = tl.axle_count
     turn_rad = math.radians(turn_deg)
     ox, oy = float(center[0]), float(center[1])
 
@@ -511,7 +546,7 @@ def hydraulic_arc_trajectory(bundle: InputBundle, b12, radius, turn_deg,
     for j in range(line_pts):
         y = -straight + straight * (j / line_pts)
         psi = math.radians(90.0)
-        frames.append((R, y, psi, rho, (R, y)))
+        frames.append((R, y, psi, False))
     # 圆弧段：φ: 0→turn_deg，中心 (R cosφ, R sinφ)，航向 90°+φ
     n = max(int(turn_deg / 3.0), 20)
     if max_step is not None:
@@ -523,7 +558,9 @@ def hydraulic_arc_trajectory(bundle: InputBundle, b12, radius, turn_deg,
         phi = turn_rad * k / n
         cx, cy = R * math.cos(phi), R * math.sin(phi)
         psi = math.radians(90.0) + phi
-        frames.append((cx, cy, psi, rho, (cx, cy)))
+        frames.append((cx, cy, psi, True))
+    if turn_frames is not None:
+        turn_frames.extend((line_pts, line_pts + n))
     # 出弯直道：沿末端切向
     end_psi = math.radians(90.0) + turn_rad
     ex, ey = frames[-1][0], frames[-1][1]
@@ -533,49 +570,72 @@ def hydraulic_arc_trajectory(bundle: InputBundle, b12, radius, turn_deg,
         distance = exit_straight * j / exit_pts
         px = ex + distance * math.cos(end_psi)
         py = ey + distance * math.sin(end_psi)
-        frames.append((px, py, end_psi, rho, (px, py)))
+        frames.append((px, py, end_psi, False))
 
     vgeoms = []
-    for x, y, psi, rho_f, ctr in frames:
+    for x, y, psi, turning in frames:
         # 平移到实际转弯圆心（直角弯按路口角点平移；圆弧弯 center=(0,0) 不变）
         x, y = x + ox, y + oy
-        ctr = (ctr[0] + ox, ctr[1] + oy)
         geom, tr_g, cg_g = _rigid_hydra_geoms(bundle, x, y, psi)
-        ax = axle_steering_geoms(ctr[0], ctr[1], psi, tl, rho_f,
-                                 na=na)
-        tractor_g = _hydraulic_tractor_geom(bundle, x, y, psi)
+        frame_rho = R if turning else math.inf
+        ax = axle_steering_geoms(x, y, psi, tl, frame_rho, na=na)
         vgeoms.append((x, y, geom, tr_g, cg_g,
-                       {"psi": psi, "rho": rho_f, "axles": ax,
-                        "n_tires": _axle_tire_count(tl)},
-                       tractor_g))
+                       {"psi": psi, "rho": frame_rho, "axles": ax,
+                        "steering_required_deg": required if turning else 0.0,
+                        "limiting_axle": b12["limiting_axle"] if turning and required == b12["axle_required_deg"] else None,
+                        "steering_limit_deg": allowed,
+                        "n_tires": _axle_tire_count(tl), "tire_columns": tl.column_count}))
+
+    vgeoms = _attach_hydraulic_towing(bundle, vgeoms)
 
     from .swept_path import polylist_to_multipoly
     swept = polylist_to_multipoly(vgeoms) if include_envelope else None
     return vgeoms, swept
 
 
-def _hydraulic_tractor_geom(bundle, deck_x, deck_y, psi):
-    """液压车牵引车头的**绘图几何**（不参与扫空并集与任何判定）。
-
-    规范 B.1.2 条文说明：液压挂车全轮转向自带瞬心、牵引车不增加整体转弯半径，
-    故扫空/判定只算板车+货物。但图面上司机需要看到车头：按耦合关系把车头矩形
-    放在板车前端之外，航向取板车航向 ψ（全轮转向时牵引车大体同向）。
-    coupling_length 为板车前边沿→牵引车后边沿距离，未给时按牵引车半轴距计。
-    """
-    from shapely.geometry import Polygon
+def _attach_hydraulic_towing(bundle, frames):
+    """沿车板前牵引点轨迹放置牵引杆和车头。车头为展示用近似，不参与 B.1.2 校核。"""
+    from .tractor_drawing import tractor_drawing
 
     tr = bundle.tractor
     tl = bundle.trailer
-    coupling = float(tl.coupling_length)
-    if coupling <= 0.0:
-        coupling = float(tr.wheelbase) / 2.0
-    # 车头中心 = 板车中心 + 沿航向 (车板半长 + 耦合段 + 牵引车半长)
-    ahead = float(tl.length) / 2.0 + coupling + float(tr.length) / 2.0
-    cx = deck_x + ahead * math.cos(psi)
-    cy = deck_y + ahead * math.sin(psi)
-    pts = []
-    _rect_into(cx, cy, psi, float(tr.length), float(tr.width), pts)
-    return Polygon(pts)
+    coupling = float(tl.coupling_length or tr.drawbar_length or 2.0)
+    hitches = [(f[0] + tl.length / 2 * math.cos(f[5]["psi"]),
+                f[1] + tl.length / 2 * math.sin(f[5]["psi"])) for f in frames]
+    last_psi = frames[-1][5]["psi"]
+    last_hitch = hitches[-1]
+    extension = coupling + max(math.dist(hitch, last_hitch) for hitch in hitches) + tr.length
+    hitches.append((last_hitch[0] + extension * math.cos(last_psi),
+                    last_hitch[1] + extension * math.sin(last_psi)))
+    result = []
+    for index, frame in enumerate(frames):
+        hitch = hitches[index]
+        # 在前方轨迹上求距离为牵引杆长度的交点，转弯时车头先于板车转向。
+        for j in range(index + 1, len(hitches)):
+            end = hitches[j]
+            if math.dist(hitch, end) >= coupling:
+                break
+        start = hitches[j - 1]
+        dx, dy = end[0] - start[0], end[1] - start[1]
+        px, py = start[0] - hitch[0], start[1] - hitch[1]
+        a = dx * dx + dy * dy
+        b = 2 * (px * dx + py * dy)
+        c = px * px + py * py - coupling * coupling
+        fraction = (-b + math.sqrt(max(0, b * b - 4 * a * c))) / (2 * a)
+        rear = (start[0] + fraction * dx, start[1] + fraction * dy)
+        heading = math.atan2(dy, dx)
+
+        towing = tractor_drawing(rear, heading, tr.length, tr.width,
+                                 tr.axle_count or 3, tr.wheel_columns, ballast=True)
+        psi = frame[5]["psi"]
+        fork = [(hitch[0] - sign * tl.width * .32 * math.sin(psi),
+                 hitch[1] + sign * tl.width * .32 * math.cos(psi)) for sign in (-1, 1)]
+        fork_tip = (hitch[0] + .6 * (rear[0] - hitch[0]),
+                    hitch[1] + .6 * (rear[1] - hitch[1]))
+        towing.update(drawbar=(hitch, rear), fork=(*fork, fork_tip))
+        frame[5]["towing"] = towing
+        result.append((*frame, towing["outline"]))
+    return result
 
 
 def _rigid_hydra_geoms(bundle, ctr_x, ctr_y, psi):

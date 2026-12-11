@@ -4,9 +4,10 @@
 所有字段带默认值，便于模型校验与缺省推断。
 """
 from __future__ import annotations
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, StringConstraints, model_validator
+from config import FULL_TRAILER_TYPE
 
 
 class CargoParams(BaseModel):
@@ -30,13 +31,20 @@ class TrailerParams(BaseModel):
     length: float = Field(gt=0, description="挂车长度(m)")
     width: float = Field(gt=0, description="挂车宽度(m)")
     deck_height: float = Field(gt=0, description="车板上表面离地高度(m)")
-    axle_count: int = Field(gt=0, description="轴数")
+    axle_count: int = Field(gt=0, le=64, description="挂车轴数。全挂车填写后轴组轴数")
+    front_axle_count: int = Field(1, ge=1, le=64, description="全挂车前轴组轴数")
+    column_count: int = Field(1, ge=1, le=8, description="挂车横向并列的模块纵列数")
     axle_spacing: float = Field(1.5, gt=0, description="轴距(m)")
     track_width: float = Field(gt=0, description="轮距(m)")
+    tire_width: float | None = Field(None, gt=0, allow_inf_nan=False, description="液压挂车轮胎名义宽度(m)")
+    tire_diameter: float | None = Field(None, gt=0, allow_inf_nan=False, description="液压挂车轮胎名义外径(m)")
+    tire_center_span: float | None = Field(None, gt=0, allow_inf_nan=False, description="最外两胎中心横向间距(m)")
     kingpin_to_axle: float | None = Field(
         None, gt=0, allow_inf_nan=False, description="牵引销至挂车转动中心轴距离(m)")
-    front_overhang: float = Field(0.0, ge=0, description="前悬:铰接点→第一轴(m)")
-    rear_overhang: float = Field(0.0, ge=0, description="后悬:最后一轴→车尾(m)")
+    kingpin_setback: float = Field(
+        0.0, allow_inf_nan=False, description="半挂车板前缘至牵引销的纵向距离(m)，销在板前为负")
+    front_overhang: float = Field(0.0, ge=0, allow_inf_nan=False, description="车板前缘至第一轴(m)")
+    rear_overhang: float = Field(0.0, ge=0, allow_inf_nan=False, description="最后一轴至车板后缘(m)")
     steering_type: str = "全轮强制转向"
     locked_axles: list[int] = Field(
         default_factory=list,
@@ -56,17 +64,60 @@ class TrailerParams(BaseModel):
         0.0, ge=0,
         description="动力机组长度 C(m),B.1.2-5 横项 +C;界面未给时默认 0(退化为无 C)")
 
+    @model_validator(mode="after")
+    def _check_kingpin_setback(self):
+        if self.kingpin_setback:
+            if self.kingpin_setback >= self.length:
+                raise ValueError("半挂牵引销不得位于车板后缘及其后方。")
+            if self.kingpin_to_axle is not None:
+                axle_station = self.kingpin_setback + self.kingpin_to_axle
+                if not -1e-9 <= axle_station <= self.length + 1e-9:
+                    raise ValueError("半挂有效轴组须位于车板前后缘之间。")
+        return self
+
+    @model_validator(mode="after")
+    def _check_hydraulic_layout(self):
+        if "液压" not in self.trailer_type:
+            return self
+        locked = set(self.locked_axles)
+        if any(not 1 <= axle <= self.axle_count for axle in locked):
+            raise ValueError(f"锁止轴编号须在 1 至 {self.axle_count} 之间。")
+        if len(locked) == self.axle_count:
+            raise ValueError("锁止轴不能覆盖所有轴线。")
+        if self.front_overhang or self.rear_overhang:
+            span = (max(self.axle_count, 2) - 1) * self.axle_spacing
+            occupied = span + self.front_overhang + self.rear_overhang
+            if occupied > self.length + .001:
+                raise ValueError("前悬、后悬与轴组跨度之和超出车板长度。")
+            if self.front_overhang and self.rear_overhang and self.length - occupied > .001:
+                raise ValueError("同时填写时，前悬、后悬与轴组跨度之和应等于车板长度。")
+        return self
+
 
 class TractorParams(BaseModel):
     """牵引车参数。"""
     wheelbase: float = Field(gt=0, description="轴距(m)")
     max_steering_angle_deg: float = Field(gt=0, le=90, description="最大转向角(°)")
-    length: float = Field(8.0, gt=0, description="牵引车长度(m)，绘图用")
+    length: float = Field(8.0, gt=0, allow_inf_nan=False, description="牵引车车身总长(m)")
+    rear_overhang: float | None = Field(
+        None, ge=0, allow_inf_nan=False, description="机械半挂车后轴至牵引车车尾的距离(m)")
     width: float = Field(gt=0, description="牵引车宽度(m)")
+    axle_count: int | None = Field(None, ge=2, le=12, description="车头轴数，含前转向轴")
+    wheel_columns: int = Field(1, ge=1, le=8, description="车头每侧沿车长排列的轮胎纵列数")
     track_width: float | None = Field(None, gt=0, allow_inf_nan=False, description="牵引车前轮轮距(m)")
     height: float = Field(0.0, ge=0)
     fifth_wheel_pos: float = Field(0.0, description="鞍座/牵引销→后轴距离(m),负数在前悬外")
     drawbar_length: float = Field(0.0, ge=0, description="牵引杆长度(m)，全挂车用")
+
+    @model_validator(mode="after")
+    def _check_semitrailer_tractor_body(self):
+        rear = self.rear_overhang
+        if rear is not None:
+            if rear + self.wheelbase > self.length + 1e-9:
+                raise ValueError("机械半挂车头总长须大于或等于牵引车后悬与轴距之和。")
+            if not -rear - 1e-9 <= self.fifth_wheel_pos <= self.length - rear + 1e-9:
+                raise ValueError("机械半挂鞍座至后轴距离须使鞍座位于牵引车车身纵向范围内。")
+        return self
 
 
 class ArcCorner(BaseModel):
@@ -98,11 +149,60 @@ class RightAngleCorner(BaseModel):
         None, ge=0, description="平面交叉左转处可通行宽度(m)，5.2.1-4")
 
 
+class _Obstacle(BaseModel):
+    name: Annotated[str, StringConstraints(
+        strip_whitespace=True, pattern=r"^[^<>&\r\n]{1,40}$")] = "障碍物"
+    clearance: float = Field(0, ge=0, le=1000, allow_inf_nan=False)
+
+
+class RoadObstacle(_Obstacle):
+    """An oriented rectangular footprint in the displayed bend coordinates."""
+    x: float = Field(allow_inf_nan=False, ge=-100000, le=100000)
+    y: float = Field(allow_inf_nan=False, ge=-100000, le=100000)
+    length: float = Field(gt=0, le=10000, allow_inf_nan=False)
+    width: float = Field(gt=0, le=10000, allow_inf_nan=False)
+    angle: float = Field(0, ge=-360, le=360, allow_inf_nan=False)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _keep_polygon_type(cls, data):
+        if isinstance(data, dict) and data.get("kind") == "polygon":
+            raise ValueError("不能将有 DXF 轮廓的障碍当作手填矩形。")
+        return data
+
+
+_Coordinate = Annotated[float, Field(ge=-100000, le=100000, allow_inf_nan=False)]
+
+
+class PolygonObstacle(_Obstacle):
+    """An imported footprint in the same coordinates as a manual obstacle."""
+    kind: Literal["polygon"]
+    vertices: list[tuple[_Coordinate, _Coordinate]] = Field(min_length=3, max_length=4096)
+    approximation: float = Field(0, ge=0, le=.1, allow_inf_nan=False)
+    cad_handle: Annotated[str, StringConstraints(pattern=r"^[0-9A-Fa-f]{1,32}$")]
+    cad_layer: str = Field(max_length=255)
+    cad_file: str = Field(max_length=255)
+
+    @model_validator(mode="after")
+    def _check_polygon(self):
+        from shapely.geometry import Polygon
+
+        shape = Polygon(self.vertices)
+        if not shape.is_valid or shape.area <= 1e-12:
+            raise ValueError("CAD 障碍轮廓须为无自交的闭合面。")
+        return self
+
+
+RoadObstacleList = Annotated[list[PolygonObstacle | RoadObstacle], Field(max_length=100)]
+
+
 class RoadParams(BaseModel):
     """道路/弯道参数。"""
     road_type: str = "圆弧弯道"
     arc: ArcCorner | None = None
     right_angle: RightAngleCorner | None = None
+    obstacles: RoadObstacleList = Field(default_factory=list)
+    cad_boundary: PolygonObstacle | None = None
     vertical_clearance_mode: Literal["unknown", "open", "obstacle"] = "unknown"
     vertical_clearance: float | None = Field(
         None, gt=0, allow_inf_nan=False, description="实测最小顶部净空高度(m)")
@@ -140,12 +240,23 @@ class RoadParams(BaseModel):
         return self
 
 
+class FullTrailerParams(BaseModel):
+    """Dimensions unique to a turntable drawbar full trailer."""
+    hitch_setback: float = Field(ge=0, allow_inf_nan=False, description="尾钩至后轴距离")
+    towing_rear_overhang: float = Field(ge=0, allow_inf_nan=False, description="牵引车后悬")
+    trailer_front_overhang: float = Field(ge=0, allow_inf_nan=False, description="全挂车前悬")
+    wheelbase: float = Field(gt=0, allow_inf_nan=False, description="全挂车前后轴组距")
+    turntable_limit: float = Field(gt=0, lt=90, allow_inf_nan=False, description="前转盘允许转角")
+    drawbar_width: float = Field(gt=0, allow_inf_nan=False, description="牵引杆宽度")
+
+
 class InputBundle(BaseModel):
     """一次弯道检验的完整输入。"""
     cargo: CargoParams
     trailer: TrailerParams
     tractor: TractorParams
     road: RoadParams
+    full_trailer: FullTrailerParams | None = None
     max_speed_kmh: float = Field(10.0, gt=0, description="最高行驶速度(km/h)")
     combined_cg_height: float | None = Field(
         None, gt=0, allow_inf_nan=False, description="车货总体重心离地高度(m)")
@@ -157,4 +268,14 @@ class InputBundle(BaseModel):
                 and (self.cargo.length > self.trailer.length
                      or self.cargo.width > self.trailer.width)):
             raise ValueError("货物长宽大于挂车长宽，且未勾选超宽，无法生成。")
+        if self.trailer.trailer_type == FULL_TRAILER_TYPE:
+            geometry = self.full_trailer
+            if geometry is None:
+                raise ValueError("机械全挂车须提供尾钩、前转盘及前后轴组尺寸。")
+            if self.tractor.drawbar_length <= 0:
+                raise ValueError("牵引杆长度须大于零。")
+            if geometry.towing_rear_overhang + self.tractor.wheelbase > self.tractor.length:
+                raise ValueError("牵引车后悬加轴距须小于或等于车头总长。")
+            if geometry.trailer_front_overhang + geometry.wheelbase > self.trailer.length:
+                raise ValueError("全挂车前悬加前后轴组距须小于或等于车板长。")
         return self

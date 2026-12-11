@@ -18,7 +18,7 @@ import pytest
 from app.core.datamodel import (InputBundle, CargoParams, TrailerParams,
                                 TractorParams, RoadParams, ArcCorner)
 from app.core.passability import run_scene
-from app.rendering.sweep_view import _rotated_rect
+from app.rendering.plot_geometry import rotated_rectangle as _rotated_rect
 from app.rendering.verdict_style import (verdict_color, split_verdict_segments,
                                          COLOR_GREEN, COLOR_RED)
 
@@ -69,6 +69,41 @@ def test_rotated_rect_matches_manual_rotation():
     ys = sorted({round(y, 9) for _x, y in p})
     assert xs == [-1.5, 1.5]
     assert ys == [-3.0, 3.0]
+
+
+def test_hydraulic_steering_wheels_lie_on_their_own_circle_tangents():
+    from app.core.kinematics import axle_steering_geoms
+    from app.rendering.plot_geometry import hydraulic_tire_layout, hydraulic_wheel_banks
+
+    heading, radius = .63, 18.
+    x, y = 4., -2.
+    center = (x - radius * math.sin(heading), y + radius * math.cos(heading))
+    trailer = TrailerParams(trailer_type="液压轴线挂车", length=12, width=3, deck_height=1.2,
+                            axle_count=6, axle_spacing=1.5, track_width=2.9)
+    axles = axle_steering_geoms(x, y, heading, trailer, radius)
+    assert len(axles) == 6
+    for axle in axles:
+        axis, tires = hydraulic_tire_layout(axle, heading, 8)
+        assert len(tires) == 8
+        assert math.dist(*axis) == pytest.approx(2.9)
+        for px, py, yaw in hydraulic_wheel_banks(axle, heading):
+            assert (px - center[0]) * math.cos(yaw) + (py - center[1]) * math.sin(yaw) == pytest.approx(
+                0., abs=1e-10)
+        for px, py, yaw, _ in tires:
+            assert (px - center[0]) * math.cos(yaw) + (py - center[1]) * math.sin(yaw) == pytest.approx(
+                0., abs=1e-10)
+        _, tires = hydraulic_tire_layout(axle, heading, 6, columns=3)
+        centers = []
+        for left, right in zip(tires[::2], tires[1::2], strict=True):
+            px, py = ((a + b) / 2 for a, b in zip(left[:2], right[:2]))
+            yaw = left[2]
+            assert yaw == right[2]
+            assert (px - center[0]) * math.cos(yaw) + (py - center[1]) * math.sin(yaw) == pytest.approx(
+                0., abs=1e-10)
+            centers.append((px, py))
+        assert len(centers) == 3
+        assert math.dist(*centers[:2]) == pytest.approx(math.dist(*centers[1:]))
+    assert axles[0].inner_required > axles[0].outer_required > 0
 
 
 # ---- 判定词着色 ----
@@ -218,6 +253,65 @@ def test_all_annotations_inside_view_limits(factory):
         matplotlib.pyplot.close(fig)
 
 
+def test_playback_clearance_reports_the_most_exposed_body_and_frame():
+    from shapely.geometry import box
+
+    from app.core.passability import _measure_playback_clearance
+
+    road = box(0, 0, 20, 10)
+    deck = box(4, 7, 8, 8)
+    cargo_inside = box(5, 7.5, 7, 8.5)
+    cargo_outside = box(5, 8.5, 7, 10.3)
+    frames = [(6, 7.5, deck, deck, cargo_inside), (6, 8.5, deck, deck, cargo_outside)]
+    outside, by_frame = _measure_playback_clearance(frames, road)
+    inside = by_frame[0]
+    assert inside.meters == pytest.approx(1.5)
+    assert inside.body == "货物"
+    assert by_frame[1] == outside
+    assert outside.frame == 1 and outside.body == "货物"
+    assert outside.meters == pytest.approx(-0.3)
+    assert outside.body_point[1] == pytest.approx(10.3)
+    assert outside.road_point[1] == pytest.approx(10.0)
+
+
+def test_outer_running_moves_vehicles_without_moving_the_road():
+    bundle = _hydraulic_arc_bundle()
+    bundle.road.arc.trajectory_mode = "center"
+    center = run_scene(bundle)
+    bundle.road.arc.trajectory_mode = "auto"
+    outer = run_scene(bundle)
+    assert outer.metrics["trajectory_offset"] > 0
+    assert outer.road.equals(center.road)
+    assert outer.playback_frames[0][0] > center.playback_frames[0][0]
+    assert outer.metrics["road_outer"] == center.metrics["road_outer"]
+    assert outer.playback_clearance.meters < center.playback_clearance.meters
+
+
+def test_hydraulic_towing_has_a_connected_drawbar_and_leading_heading():
+    from app.rendering.sweep_view import build_figure
+    from shapely.geometry import Point
+
+    result = run_scene(_hydraulic_arc_bundle())
+    entry, exit_ = result.playback_turn_frames
+    frame = result.playback_frames[(entry + exit_) // 2]
+    towing = frame[5]["towing"]
+    start, end = towing["drawbar"]
+    assert math.dist(start, end) == pytest.approx(2.0)
+    assert frame[3].boundary.distance(Point(start)) < 1e-8
+    assert frame[6].boundary.distance(Point(end)) < 1e-8
+    turn = (towing["heading"] - frame[5]["psi"]) % (2 * math.pi)
+    assert 0 < turn < math.pi / 2
+    assert len(towing["wheels"]) == 6
+    assert frame[6].buffer(1e-8).covers(towing["cab"])
+    fig, ax = build_figure(result, style="playback")
+    assert len(ax.patches) > 10
+    for pose in result.playback_frames:
+        x0, x1 = sorted(ax.get_xlim())
+        y0, y1 = ax.get_ylim()
+        bx0, by0, bx1, by1 = pose[6].bounds
+        assert x0 <= bx0 <= bx1 <= x1 and y0 <= by0 <= by1 <= y1
+
+
 def test_view_metrics_come_from_result_not_hardcoded():
     # 转弯圆心与仿真转角由计算层 metrics 提供，渲染层不再硬编码/引用私有常量
     res = run_scene(_hydraulic_arc_bundle())
@@ -303,17 +397,19 @@ def _point_line_dist(pt, ln):
     return abs(dy * pt[0] - dx * pt[1] + x2 * y1 - y2 * x1) / math.hypot(dx, dy)
 
 
-@pytest.mark.parametrize("factory,expected", [(_hydraulic_arc_bundle, 2),
-                                              (_right_angle_bundle, 1)])
-def test_locked_axle_extension_passes_turn_center(factory, expected):
+@pytest.mark.parametrize("factory", [_hydraulic_arc_bundle, _right_angle_bundle])
+@pytest.mark.parametrize(("count", "expected"), [(3, 1), (4, 0)])
+def test_locked_axle_extension_passes_turn_center(factory, count, expected):
     # 规范 B.1.2："依次到中间不转向的一轴线（锁死轴）"——其轴线延长线即指向瞬心。
     # 弯道内每辆车各画一根，全部须通过转弯圆心，且**只画到圆心为止、不加文字**。
-    # 圆弧弯道共 4 辆车，仅弯道内那 2 辆出线；直角弯仍按原 3 姿态，仅弧上那辆出线 → 1 根。
+    # 静态图仅为实际绘出的弯中姿态画延长线。
     matplotlib = pytest.importorskip("matplotlib")
     matplotlib.use("Agg")
     from app.rendering.sweep_view import build_figure
 
-    res = run_scene(factory())
+    bundle = factory()
+    bundle.trailer.axle_count = count
+    res = run_scene(bundle)
     assert any(len(f) > 5 and f[5] for f in res.vehicle_frames)   # 有轴层＝液压车
     fig, ax = build_figure(res)
     try:
@@ -355,20 +451,44 @@ def test_arc_dimension_annotation_on_entry_vehicle():
         matplotlib.pyplot.close(fig)
 
 
-def test_mechanical_drawing_unchanged_no_axle_extension():
-    # 机械车（铰接尾随，B.1.1）绘图口径不变：无轴层、无锁死轴延长线
+def test_mechanical_plan_shows_reference_wheels_without_hydraulic_axle_extensions():
     matplotlib = pytest.importorskip("matplotlib")
     matplotlib.use("Agg")
-    from app.rendering.sweep_view import build_figure
+    from app.rendering.plot_geometry import spaced_vehicle_frames
+    from app.rendering.sweep_view import AXLE_COLOR, build_figure
 
     res = run_scene(_failing_lookup_bundle())
-    assert not any(len(f) > 5 and f[5] for f in res.vehicle_frames)
     fig, ax = build_figure(res)
     try:
+        # Each pose shows every trailer shaft and the four reference rolling directions.
+        axle_lines = [line for line in ax.lines if line.get_color() == AXLE_COLOR]
+        assert len(axle_lines) == (res.metrics["trailer_axle_count"] + 4) * len(spaced_vehicle_frames(res))
         assert _dashed_axle_lines(ax) == []
         assert not any("锁死轴" in t.get_text() for t in ax.texts)
     finally:
         matplotlib.pyplot.close(fig)
+
+
+def test_static_views_space_out_the_towing_assembly():
+    from itertools import combinations
+
+    from app.rendering.plot_geometry import spaced_vehicle_frames, vehicle_footprint
+
+    bundle = _hydraulic_arc_bundle()
+    bundle.road.arc.lane_width = 11.0
+    bundle.cargo.width = 3.4
+    bundle.tractor.length = 6.8
+    bundle.tractor.drawbar_length = 2.2
+    result = run_scene(bundle)
+
+    preferred = list(map(vehicle_footprint, result.vehicle_frames))
+    assert any(a.intersects(b) for a, b in combinations(preferred, 2))
+    frames = spaced_vehicle_frames(result)
+    assert len(frames) == 3
+    assert frames[0] is result.vehicle_frames[0]
+    footprints = list(map(vehicle_footprint, frames))
+    assert all(a.distance(b) > 1.0 for a, b in combinations(footprints, 2))
+    assert len(result.playback_frames) > len(result.vehicle_frames)
 
 
 @pytest.mark.parametrize("factory, hydraulic", [
@@ -400,10 +520,12 @@ def test_3d_uses_input_heights_and_vehicle_specific_artists(factory, hydraulic, 
     assert 1.37 in heights and max(heights) == 5.09
     labels = {label.get_text() for label in fig.legends[0].get_texts()}
     assert ("转向轴及轮向" in labels) == hydraulic
-    assert ("牵引车平面轮廓" in labels) != hydraulic
+    assert ("参考轴及轮向" in labels) != hydraulic
+    assert "牵引车（示意）" in labels
+    assert 3.0 in heights  # Both draw a three-dimensional cab when no tractor height is supplied.
     assert any(isinstance(artist, Line3DCollection)
                and to_hex(artist.get_colors()[0]) == sweep_3d._AXLE
-               for artist in ax.collections) == hydraulic
+               for artist in ax.collections)
 
 
 @pytest.mark.parametrize("factory", [_hydraulic_arc_bundle, _right_angle_bundle])

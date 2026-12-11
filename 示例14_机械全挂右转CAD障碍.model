@@ -1,0 +1,134 @@
+{
+  "c_weight_t": "60",
+  "c_length": "8",
+  "c_width": "3.5",
+  "c_height": "3.0",
+  "c_cg_height": "1.2",
+  "c_cg_offset_x": "0",
+  "c_cg_offset_y": "0",
+  "c_rigging_swl_t": "25",
+  "t_length": "10",
+  "t_width": "3.0",
+  "t_deck_height": "1.2",
+  "t_axle_count": "3",
+  "t_axle_spacing": "1.5",
+  "t_track_width": "2.9",
+  "t_front_overhang": "0",
+  "t_rear_overhang": "0",
+  "tr_wheelbase": "4.0",
+  "tr_max_steering_angle_deg": "45",
+  "tr_length": "7.0",
+  "tr_width": "2.5",
+  "tr_height": "3.0",
+  "tr_fifth_wheel_pos": "1.0",
+  "tr_drawbar_length": "2.5",
+  "vertical_clearance_mode": "open",
+  "max_speed_kmh": "10",
+  "load_factor": "1.0",
+  "superelevation": "0.02",
+  "pad": "干燥的木板",
+  "trailer_type": "机械全挂车",
+  "column_type": "单纵列",
+  "steering_type": "全轮强制转向",
+  "road_type": "直角弯道",
+  "highway_grade": "三级公路",
+  "arc_outer_radius": "24",
+  "arc_lane_width": "16",
+  "hard_shoulder_w": "0.0",
+  "left_edgeline_w": "0.0",
+  "median_type": "划线",
+  "has_curve_widening": "0",
+  "curve_widening_w": "0.0",
+  "trajectory_mode": "center",
+  "t_axle_steer_deg": "45",
+  "ft_hitch_setback": "1.2",
+  "ft_towing_rear_overhang": "1.2",
+  "ft_trailer_front_overhang": "0.8",
+  "ft_wheelbase": "7",
+  "ft_turntable_limit": "35",
+  "ft_drawbar_width": "0.24",
+  "turn_direction": "右转",
+  "right_entry_width": "16",
+  "right_exit_width": "13",
+  "right_corner_radius": "4",
+  "road_obstacles": [
+    {
+      "name": "DXF 31",
+      "clearance": 0,
+      "kind": "polygon",
+      "vertices": [
+        [
+          25.6,
+          -9.0
+        ],
+        [
+          27.400000000000002,
+          -9.0
+        ],
+        [
+          27.400000000000002,
+          -8.4
+        ],
+        [
+          26.3,
+          -8.4
+        ],
+        [
+          26.3,
+          -7.0
+        ],
+        [
+          25.6,
+          -7.0
+        ]
+      ],
+      "approximation": 0.0,
+      "cad_handle": "31",
+      "cad_layer": "OBSTACLES",
+      "cad_file": "example-cad-obstacles.dxf"
+    },
+    {
+      "name": "DXF 32",
+      "clearance": 0,
+      "kind": "polygon",
+      "vertices": [
+        [
+          21.745,
+          -7.8
+        ],
+        [
+          21.725961940777125,
+          -7.754038059222874
+        ],
+        [
+          21.68,
+          -7.734999999999999
+        ],
+        [
+          21.634038059222874,
+          -7.754038059222874
+        ],
+        [
+          21.615,
+          -7.8
+        ],
+        [
+          21.634038059222874,
+          -7.8459619407771255
+        ],
+        [
+          21.68,
+          -7.865
+        ],
+        [
+          21.725961940777125,
+          -7.8459619407771255
+        ]
+      ],
+      "approximation": 0.005,
+      "cad_handle": "32",
+      "cad_layer": "OBSTACLES",
+      "cad_file": "example-cad-obstacles.dxf"
+    }
+  ]
+}

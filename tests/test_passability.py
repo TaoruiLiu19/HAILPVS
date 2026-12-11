@@ -16,14 +16,16 @@ from pydantic import ValidationError
 from app.core.datamodel import (InputBundle, CargoParams, TrailerParams,
                                 TractorParams, RoadParams, ArcCorner,
                                 RightAngleCorner)
-from app.core.passability import run_scene
+from app.core.passability import _ra_radius_candidates, run_scene
 from app.core.grade import (classify, TABLE_4_3_1, arch_lookup_apply)
-from app.core.kinematics import (hydraulic_turn_radii,
+from app.core.kinematics import (TractorTrailerKinematics, build_trajectory_geoms, hydraulic_turn_radii,
                                  axle_steering_geoms,
                                  hydraulic_arc_trajectory,
                                  hydraulic_rigid_sweep_radii)
 from app.core.lateral import (side_slip_critical_v, overturn_critical_v,
                               parking_superelevation_ok)
+from app.core.mechanical_wheels import mechanical_axles
+from app.core.trajectory_validation import reference_trajectory
 from config import (AXLE_STEER_ABS_LIMIT_DEG, MIN_TURN_ANGLE_DEG,
                     TURN_SAFE_CLEARANCE_B12)
 
@@ -67,6 +69,126 @@ def _h_trailer(**kw):
     return TrailerParams(**d)
 
 
+def test_measured_semitrailer_body_uses_same_geometry_in_steady_and_transient_checks():
+    bundle = _arc_bundle()
+    bundle.tractor.rear_overhang = 1.4
+    kin = TractorTrailerKinematics(bundle)
+    kin.reset_pose(3, 5, math.pi / 2)
+    tx, ty = kin.trailer_tail()
+    frame, = build_trajectory_geoms(kin, [(3, 5, math.pi / 2, tx, ty)])
+    body = frame[2].geoms[-1]
+    assert body.bounds == pytest.approx((1.75, 3.6, 4.25, 10.6))
+    steady = []
+    kin.footprint_poly(steady)
+    assert list(body.exterior.coords)[:-1] == steady[-4:]
+
+
+@pytest.mark.parametrize("setback", [1.25, -.75])
+def test_semitrailer_pin_setback_shifts_deck_and_load_without_moving_explicit_axle(setback):
+    from shapely.geometry import Point
+
+    bundle = _arc_bundle()
+    bundle.trailer.kingpin_to_axle = 8.
+    kin = TractorTrailerKinematics(bundle)
+    shifted = TractorTrailerKinematics(bundle.model_copy(update={"trailer": bundle.trailer.model_copy(
+        update={"kingpin_setback": setback})}))
+    radius = 20.
+    theta = math.pi / 2
+    psi = theta - math.asin(kin.loop_len / math.hypot(radius, kin.fifth_wheel)) + math.atan2(kin.fifth_wheel, radius)
+    kin.reset_pose(radius, 0., theta, psi)
+    shifted.reset_pose(radius, 0., theta, psi)
+    assert shifted.kingpin() == kin.kingpin()
+    assert shifted.trailer_tail() == kin.trailer_tail()
+    x, y = kin.deck_center(psi)
+    assert shifted.deck_center(psi) == pytest.approx((x + setback * math.cos(psi), y + setback * math.sin(psi)))
+    frame, = build_trajectory_geoms(shifted, [(radius, 0., theta, *shifted.trailer_tail())],
+                                    mechanical_turn=(0, 1, 1 / radius))
+    assert frame[5]["kingpin"] == shifted.kingpin()
+    outlines = [frame[2].geoms[-1], frame[3], frame[4]]
+    expected_outer = max(math.hypot(x, y) for outline in outlines for x, y in outline.exterior.coords)
+    expected_inner = min(outline.distance(Point(0., 0.)) for outline in outlines)
+    assert shifted.steady_radii(radius) == pytest.approx((expected_outer, expected_inner))
+
+
+def test_semitrailer_setback_uses_the_deck_tail_for_the_unspecified_effective_axle():
+    trailer = _trailer().model_dump()
+    bundle = _arc_bundle()
+    bundle.trailer = TrailerParams.model_validate({**trailer, "kingpin_setback": .9})
+    assert TractorTrailerKinematics(bundle).loop_len == pytest.approx(11.1)
+    with pytest.raises(ValidationError, match="不得位于车板后缘"):
+        TrailerParams.model_validate({**trailer, "kingpin_setback": 12.})
+    with pytest.raises(ValidationError, match="有效轴组须位于"):
+        TrailerParams.model_validate({**trailer, "kingpin_setback": .9, "kingpin_to_axle": 12.})
+
+
+def test_semitrailer_sampling_margin_contains_denser_sweep_with_offset_fifth_wheel():
+    import shapely
+
+    from app.core.passability import _mechanical_bend_frames
+    from app.core.sweep_sampling import mechanical_sweep_margins
+    from app.core.swept_path import connect_sweep_poses
+
+    bundle = _arc_bundle()
+    bundle.tractor.rear_overhang = 1.4
+    bundle.trailer.kingpin_to_axle = 8.
+    bundle.trailer.kingpin_setback = .85
+    kin = TractorTrailerKinematics(bundle)
+    radius = 20.
+    args = (kin, radius, 90., math.atan(kin.wheelbase / radius), (0., 0.), 6., 18.)
+    coarse, _ = _mechanical_bend_frames(*args, .15)
+    finer, _ = _mechanical_bend_frames(*args, .025)
+    bounds = mechanical_sweep_margins(kin, radius, .15)
+    for margin, shape in ((bounds.tractor, lambda frame: frame[2].geoms[-1]),
+                          (bounds.deck, lambda frame: frame[3]), (bounds.cargo, lambda frame: frame[4])):
+        outer = shapely.union_all(connect_sweep_poses([shape(frame) for frame in coarse])).buffer(margin)
+        assert shapely.covers(outer, [shape(frame) for frame in finer]).all()
+
+
+def test_semitrailer_front_references_follow_exact_circles_between_tangent_points():
+    bundle = _arc_bundle()
+    bundle.tractor.track_width = 2.
+    bundle.trailer.kingpin_to_axle = 8.
+    result = run_scene(bundle)
+    radius = result.metrics["R_path"]
+    cx, cy = result.metrics["turn_center"]
+    entry, exit_ = result.playback_turn_frames
+    for reference, rear_radial_offset in (("front_axle", 0.), ("front_left_wheel", -1.),
+                                          ("front_right_wheel", 1.)):
+        path = reference_trajectory(result, reference)
+        expected = math.hypot(radius + rear_radial_offset, 4.)
+        radial_errors = [abs(math.dist((cx, cy), point) - expected) for point in path[entry:exit_ + 1]]
+        assert max(radial_errors) < 1e-9
+
+    for index in (entry - 1, entry, (entry + exit_) // 2, exit_, exit_ + 1):
+        frame = result.playback_frames[index]
+        front, trailer = mechanical_axles(frame, result.metrics)
+        delta = [wheel.steer_deg for wheel in front]
+        if entry <= index < exit_:
+            expected_left = math.degrees(math.atan2(4., radius - 1.))
+            expected_right = math.degrees(math.atan2(4., radius + 1.))
+            assert delta == pytest.approx([expected_left, expected_right])
+            for wheel in front:
+                x, y = wheel.center
+                assert (x - cx) * math.cos(wheel.heading) + (y - cy) * math.sin(wheel.heading) == pytest.approx(0., abs=1e-9)
+        else:
+            assert delta == [0., 0.]
+        pin_a, pin_b = frame[3].exterior.coords[1:3]
+        pin = tuple((a + b) / 2 for a, b in zip(pin_a, pin_b))
+        effective_axle = tuple((a + b) / 2 for a, b in zip(trailer[0].center, trailer[1].center))
+        assert math.dist(pin, effective_axle) == pytest.approx(8.)
+        assert math.dist(trailer[0].center, trailer[1].center) == pytest.approx(bundle.trailer.track_width)
+
+
+@pytest.mark.parametrize(("dimensions", "error"), [
+    ({"rear_overhang": -0.1}, "rear_overhang"),
+    ({"rear_overhang": 3.1}, "车头总长"),
+    ({"rear_overhang": 1.4, "fifth_wheel_pos": -1.5}, "鞍座"),
+])
+def test_impossible_measured_semitrailer_body_is_rejected(dimensions, error):
+    with pytest.raises(ValidationError, match=error):
+        TractorParams.model_validate({**_tractor().model_dump(), **dimensions})
+
+
 def _h_bundle(trailer, outer=30.0, lane=7.0):
     """弧形弯道 + 指定液压挂车的完整输入。"""
     return InputBundle(
@@ -94,7 +216,8 @@ def test_m1_safety_clearance_enters_width_criteria():
     assert m["W"] == pytest.approx(
         m["B1_2_R_vehicle_out"] - m["B1_2_R_vehicle_in"] + A)         # B.1.2-1 含 σ
     assert m["W"] > m["road_width"] > m["W"] - A                      # 0.5 m 决定该判据
-    assert m["B1_2_warnings"] == []                                  # 无 R_min 取负告警
+    assert not any("取负" in warning for warning in m["B1_2_warnings"])
+    assert any("超出车板" in warning for warning in m["B1_2_warnings"])
 
 
 def test_m1_same_vehicle_passes_with_wider_lane():
@@ -149,6 +272,17 @@ def test_hydraulic_arc_requires_achievable_steering(max_angle, expected_pass):
         math.degrees(math.atan(2.25 / (24.0 - 1.45))))
     assert res.metrics["steering_ok"] is expected_pass
     assert res.pass_ok is expected_pass
+    entry, exit_ = res.playback_turn_frames
+    for index in (0, entry - 1, exit_ + 1, len(res.playback_frames) - 1):
+        straight = res.playback_frames[index][5]
+        assert straight["steering_required_deg"] == 0
+        assert all(axle.inner_drawn == axle.outer_drawn == 0 for axle in straight["axles"])
+    bend = res.playback_frames[(entry + exit_) // 2][5]
+    assert bend["steering_required_deg"] == pytest.approx(res.metrics["B1_2_theta_required_deg"])
+    assert bend["steering_limit_deg"] == max_angle
+    assert max(abs(axle.inner_drawn) for axle in bend["axles"]) == pytest.approx(
+        min(bend["steering_required_deg"], max_angle))
+    assert max(abs(axle.outer_required) for axle in bend["axles"]) < bend["steering_required_deg"]
 
 
 def test_b12_uses_actual_small_angle_on_large_radius():
@@ -414,18 +548,11 @@ def test_b12_theta_upperbound():
 
 
 def test_axle_steering_geoms_positions_precise():
-    # 轴位精确到瞬心/车板坐标：三组代表轴（前/中/后）分铺车板；
-    # front_overhang 可把首组整体后移（D7/D8），否则默认各内收 1m。
     tl = _h_trailer(axle_count=4, axle_spacing=1.5, length=12.0,
                     front_overhang=2.0)
     ax = axle_steering_geoms(0.0, 0.0, 0.0, tl, 10.0, na=4)
-    # psi=0 → 前向=+x；首轴 cx = 6−2 = 4.0；中轴居中；末轴 = −(6 − 内收1) = −5.0
-    first = next(a for a in ax if a[0] == 1)
-    assert first[1] == pytest.approx(6.0 - 2.0, abs=1e-9)
-    mid = next(a for a in ax if a[0] == 2)
-    assert mid[1] == pytest.approx((6.0 - 2.0 - 5.0) / 2.0, abs=1e-9)
-    last = next(a for a in ax if a[0] == 4)
-    assert last[1] == pytest.approx(-5.0, abs=1e-9)
+    assert [a.number for a in ax] == [1, 2, 3, 4]
+    assert [a.x for a in ax] == pytest.approx([4., 2.5, 1., -.5])
 
 
 def test_axle_tire_count_in_frames():
@@ -453,7 +580,39 @@ def test_right_angle_hydraulic_axle_layer():
         assert f[5] is not None and f[5].get("axles")
     # 奇数轴含中间闭锁轴
     first_data = res.vehicle_frames[0][5]["axles"]
-    assert sum(1 for a in first_data if a[5]) >= 1   # 至少一根闭锁轴
+    assert [a.number for a in first_data if a.locked] == [3]
+    entry, exit_ = res.playback_turn_frames
+    assert res.playback_frames[entry - 1][5]["steering_required_deg"] == 0
+    assert res.playback_frames[entry][5]["steering_required_deg"] > 0
+    assert res.playback_frames[exit_ + 1][5]["steering_required_deg"] == 0
+
+
+def test_right_angle_steering_radius_uses_effective_axle_span():
+    trailer = _h_trailer(axle_count=5, axle_spacing=1.5, axle_max_steering_angle_deg=8.0)
+    bundle = InputBundle(
+        cargo=_cargo(), trailer=trailer, tractor=_tractor(),
+        road=RoadParams(road_type="直角弯道",
+                        right_angle=RightAngleCorner(entry_width=14.0, exit_width=14.0),
+                        vertical_clearance=7.5, highway_grade="三级公路"),
+        max_speed_kmh=10.0,
+    )
+    corner = (18.0, 18.0)
+    full_span = _ra_radius_candidates(bundle, 14.0, 14.0, corner)[0]
+    bundle.trailer.locked_axles = [3]
+    assert _ra_radius_candidates(bundle, 14.0, 14.0, corner)[0] == full_span
+
+    bundle.trailer.locked_axles = [1, 5]
+    expected = 3.0 / (2 * math.tan(math.radians(8))) + trailer.track_width / 2
+    cands = _ra_radius_candidates(bundle, 14.0, 14.0, corner)
+    assert cands[0] == pytest.approx(expected)
+    assert cands[0] < full_span
+    result = run_scene(bundle)
+    assert result.metrics["r_path"] >= cands[0]
+    assert result.metrics["B1_2_R_vehicle_center_min"] == pytest.approx(expected)
+    assert result.metrics["B1_2_theta_max_deg"] == 8
+    assert result.metrics["B1_2_theta_required_deg"] <= 8 + 1e-6
+    assert result.metrics["steering_ok"]
+    assert any("属规范外推" in line for line in result.verdict_lines)
 
 
 def test_right_angle_hydraulic_judgement_unchanged():
@@ -633,7 +792,7 @@ def test_right_angle_swept_check_is_universal():
 
 def test_right_angle_rejects_overrun_between_previously_drawn_poses():
     bundle = _ra_bundle(hyd=False, entry=12, exit_w=12, cargo_width=3)
-    bundle.road.right_angle.corner_radius = 9.4
+    bundle.road.right_angle.corner_radius = 9.26
     res = run_scene(bundle)
     assert res.metrics["direction_width_ok"]
     assert res.metrics["sweep_step"] <= 0.15 + 1e-9
@@ -794,33 +953,63 @@ def test_hydraulic_swept_width_below_body_diagonal():
             assert r["W_swept"] < diag, (length, width, R, r["W_swept"])
 
 
-def test_mechanical_steady_measurement_independent_of_entry_pose():
-    """机械车 R_o/R_i 不得取决于仿真起点（入弯直道长度）。
+def test_mechanical_steady_radii_measure_edges_and_separate_outlines():
+    bundle = _arc_bundle(length=14)
+    bundle.trailer.kingpin_to_axle = 7
+    bundle.cargo.length = 16
+    bundle.cargo.width = 2
+    kin = TractorTrailerKinematics(bundle)
+    # The effective trailer axle coincides with the deck centre. Its inside
+    # edge midpoint is closest to the turn centre, with no corner at that point.
+    axle_radius = math.sqrt(20**2 + 1**2 - 7**2)
+    cab_outer = math.hypot(21.25, 2.5)
+    deck_outer = math.hypot(axle_radius + 1.5, 7)
+    cargo_outer = math.hypot(axle_radius + 1, 8)
+    kin.reset_pose(-37, 18, .23, psi=.5)
+    outer, inner = kin.steady_radii(20)
+    assert inner == pytest.approx(axle_radius - 1.5)
+    assert outer == pytest.approx(max(cab_outer, deck_outer, cargo_outer))
+    assert outer < math.hypot(axle_radius + 1.5, 8)
 
-    修复前 measure_steady_turn 把入场过渡段一起统计：起点后退 6 m，R_o 就从
-    27.68 涨到 31.3，扫空宽度随"从哪一点开始算"漂移。
-    """
-    from app.core.kinematics import TractorTrailerKinematics
-    from app.core.swept_path import measure_steady_turn
-    from config import SIM_DT, SIM_TURN_SPEED
 
-    b = _arc_bundle(lowbed=True, outer=24.0, lane=4.0, length=15.0)
-    out = []
-    for y0 in (0.0, -6.0, -12.0):
-        kin = TractorTrailerKinematics(b)
-        R = 22.0
-        delta = min(kin.max_delta, math.atan(kin.wheelbase / R))
-        r_path = kin.wheelbase / math.tan(delta)
-        kin.reset_pose(r_path, y0, math.radians(90))
-        kin.delta = delta
-        ang = SIM_TURN_SPEED * math.tan(delta) / kin.wheelbase
-        steps = int(4 * math.pi / (ang * SIM_DT))
-        # 起点后退 y0 时转动圆心随之平移到 (0, y0)
-        out.append(measure_steady_turn(kin, steps, v=SIM_TURN_SPEED, dt=SIM_DT,
-                                       center=(0.0, y0)))
-    for ro, ri in out[1:]:
-        assert ro == pytest.approx(out[0][0], abs=0.05)
-        assert ri == pytest.approx(out[0][1], abs=0.05)
+@pytest.mark.parametrize(("offset", "direction"), [(1.4, 1), (-1.2, 1), (1.4, -1)])
+def test_mechanical_equilibrium_preserves_hitch_offset_and_rolling_constraint(offset, direction):
+    bundle = _arc_bundle()
+    bundle.tractor.fifth_wheel_pos = offset
+    kin = TractorTrailerKinematics(bundle)
+    radius = 22
+    beta = direction * (math.asin(kin.loop_len / math.hypot(radius, offset))
+                        - math.atan2(offset, radius))
+    initial = direction * math.pi / 2
+    kin.reset_pose(radius, 0, initial, psi=initial - beta)
+    kin.v = 1.5
+    steering = direction * math.atan(kin.wheelbase / radius)
+    for _ in range(200):
+        kin.update_step(steering, .1)
+    assert math.hypot(kin.x, kin.y) == pytest.approx(radius, abs=1e-10)
+    assert math.dist(kin.kingpin(), kin.trailer_tail()) == pytest.approx(kin.loop_len, abs=1e-10)
+    assert math.remainder(kin.theta - kin.psi(), math.tau) == pytest.approx(beta, abs=1e-10)
+
+
+@pytest.mark.parametrize("intersection_angle", [None, 80.])
+def test_mechanical_bend_passes_through_analytic_tangent_points(intersection_angle):
+    bundle = _arc_bundle(outer=32., lane=12.)
+    if intersection_angle is not None:
+        bundle.road = RoadParams(road_type="直角弯道", vertical_clearance_mode="open",
+                                 right_angle=RightAngleCorner(
+                                     entry_width=19, exit_width=17, intersection_angle_deg=intersection_angle))
+    result = run_scene(bundle)
+    entry, exit_ = result.playback_turn_frames
+    cx, cy = result.metrics["turn_center"]
+    radius = result.metrics.get("R_path", result.metrics.get("r_path"))
+    turn = math.radians(result.metrics["turn_deg"])
+    assert result.travel_path[entry] == pytest.approx((cx + radius, cy), abs=1e-9)
+    assert result.travel_path[exit_] == pytest.approx(
+        (cx + radius * math.cos(turn), cy + radius * math.sin(turn)), abs=1e-9)
+    assert max(abs(math.dist((cx, cy), p) - radius) for p in result.travel_path[entry:exit_]) < 1e-9
+    end_x, end_y = result.travel_path[-1]
+    exit_x, exit_y = result.travel_path[exit_]
+    assert (end_x - exit_x) * math.cos(turn) + (end_y - exit_y) * math.sin(turn) == pytest.approx(0., abs=1e-9)
 
 
 # ---- S2: 液压车瞬心轨迹 + 多轴转向绘制（D5）----
@@ -828,36 +1017,31 @@ def test_axle_steering_geoms_midlock_zero():
     # 奇轴含中间闭锁轴，其 δ=0；首/末轴 δ 方向一致指向瞬心且坐标在车板内
     tl = _h_trailer(axle_count=5, locked_axles=[3])   # 第3轴为中间闭锁轴
     axles = axle_steering_geoms(0.0, 0.0, 0.0, tl, 10.0, na=5)
-    mid = next(a for a in axles if a[0] == 3)
-    assert mid[3] == pytest.approx(0.0, abs=1e-9)     # 闭锁轴 δ=0
-    assert mid[5] is True
-    others = [a for a in axles if a[0] != 3]
-    assert any(a[3] != 0.0 for a in others)           # 首/末轴有偏转
+    mid = axles[2]
+    assert mid.inner_drawn == mid.outer_drawn == 0
+    assert mid.locked
+    assert all(a.inner_drawn != 0.0 for a in axles if a.number != 3)
 
 
 def test_axle_draw_odd_axles():
-    # 奇轴 N_a → 首轴 + 末轴 + 中间闭锁轴 三组，且中间闭锁轴 δ=0（第六章图式）
     tl = _h_trailer(axle_count=5)
     axles = axle_steering_geoms(0.0, 0.0, 0.0, tl, 10.0, na=5)
-    assert [a[0] for a in axles] == [1, 3, 5]
-    mid = next(a for a in axles if a[0] == 3)
-    assert mid[3] == pytest.approx(0.0, abs=1e-9)   # 奇轴中间轴自动闭锁 δ=0
-    assert mid[5] is True                            # 标记为闭锁轴
+    assert [a.number for a in axles] == [1, 2, 3, 4, 5]
+    assert [a.number for a in axles if a.locked] == [3]
 
 
 def test_axle_draw_even_axles():
-    # 偶轴 N_a → 仍是 前/中/后 三组代表轴（第六章图式）；中间组为枢轴中心 δ=0
     tl = _h_trailer(axle_count=4)
     axles = axle_steering_geoms(0.0, 0.0, 0.0, tl, 10.0, na=4)
-    assert [a[0] for a in axles] == [1, 2, 4]
-    mid = next(a for a in axles if a[0] == 2)
-    assert mid[3] == 0.0 and mid[5] is False   # 中间=枢轴，δ=0，非闭锁
+    assert [a.number for a in axles] == [1, 2, 3, 4]
+    assert not any(a.locked for a in axles)
+    assert axles[1].inner_drawn == pytest.approx(-axles[2].inner_drawn)
+    assert axles[1].inner_drawn > 0
     axles_locked = axle_steering_geoms(0.0, 0.0, 0.0, tl, 10.0, na=4,
                                        locked_axles=[2])
-    # 用户显式锁死中间轴 → 中间组标记为锁死且 δ=0
-    assert 2 in [a[0] for a in axles_locked]
-    m2 = next(a for a in axles_locked if a[0] == 2)
-    assert m2[3] == 0.0 and m2[5] is True
+    m2 = axles_locked[1]
+    assert m2.locked and m2.inner_drawn == m2.outer_drawn == 0
+    assert m2.inner_required == axles[1].inner_required
 
 
 def test_hydra_arc_trajectory_frames_have_axles():
@@ -871,8 +1055,8 @@ def test_hydra_arc_trajectory_frames_have_axles():
         assert len(f) == 7                    # 追加 axle_geoms + 车头绘图几何
         assert f[6] is not None and not f[6].is_empty  # 车头几何始终存在
         assert f[5] is not None and f[5].get("axles")
-        for (_i, _cx, _cy, _dd, _ht, _lk) in f[5]["axles"]:
-            assert abs(_dd) <= AXLE_STEER_ABS_LIMIT_DEG + 1e-6
+        for axle in f[5]["axles"]:
+            assert max(abs(axle.inner_drawn), abs(axle.outer_drawn)) <= AXLE_STEER_ABS_LIMIT_DEG
 
 
 def test_two_vehicle_trajectory_diff():
@@ -883,7 +1067,7 @@ def test_two_vehicle_trajectory_diff():
                                 track=2.9, **common))
     hyd = run_scene(_h_bundle(_h_trailer(axle_count=4, axle_spacing=1.5,
                                          track_width=2.9), **common))
-    assert mec.metrics["trajectory_source"] == "铰接尾随"
+    assert mec.metrics["trajectory_source"] == "铰接单车模型"
     assert hyd.metrics["trajectory_source"] == "B.1.2"
     r_mec = [math.hypot(*p) for p in _ring_pts(mec.swept)]
     r_hyd = [math.hypot(*p) for p in _ring_pts(hyd.swept)]
@@ -1043,12 +1227,24 @@ def test_sigma_scope_hydraulic_fixed_mechanical_by_grade():
 
 
 # ---- 失败工况最小加宽反解 ----
-def test_reverse_arc_width_failure_gives_min_lane_and_verifies():
+def test_reverse_arc_width_failure_gives_min_lane_and_verifies(monkeypatch):
+    from app.core import passability
+
+    measured_paths = []
+    measure = passability._measure_playback_clearance
+
+    def record(frames, road):
+        measured_paths.append(frames)
+        return measure(frames, road)
+
+    monkeypatch.setattr(passability, "_measure_playback_clearance", record)
     b = _arc_bundle(lowbed=True, outer=30.0, lane=9.0)
     b.road.vertical_clearance_mode = "open"
     b.road.arc.trajectory_mode = "center"   # 锁定中心线走线以产生宽度不足
     res = run_scene(b, with_reverse=True)
     assert not res.pass_ok
+    assert len(measured_paths) == 1 and measured_paths[0] is res.playback_frames
+    assert res.playback_clearance is not None
     info = res.reverse
     assert info["kind"] == "width" and info["possible"]
     assert info["target"] > info["current"]

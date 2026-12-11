@@ -8,7 +8,12 @@ from matplotlib.patches import Patch
 from matplotlib.ticker import FuncFormatter, MaxNLocator
 from mpl_toolkits.mplot3d import art3d
 
-from .plot_geometry import polygon_patches
+from ..core.mechanical_wheels import mechanical_axles
+from .plot_geometry import (
+    MECHANICAL_TIRE_RADIUS, display_tractor, mechanical_trailer_tires,
+    hydraulic_tire_layout, hydraulic_tire_radius, hydraulic_wheel_banks,
+    polygon_patches, spaced_vehicle_frames, towing_size_label, turn_selection_label, vehicle_footprint, wheel_direction_segment,
+)
 
 OBLIQUE_VIEW = (36, -62)
 TOP_VIEW = (90, -90)
@@ -43,49 +48,94 @@ def _prism_faces(footprint, z_base, z_top):
     return [*walls, top]
 
 
+def _wheel_faces(x, y, heading, radius, width):
+    """轮胎沿横轴展开成圆柱，保持与俯视轮向一致。"""
+    rings = []
+    for lateral in (-width / 2, width / 2):
+        rings.append([(x + radius * math.cos(a) * math.cos(heading) - lateral * math.sin(heading),
+                       y + radius * math.cos(a) * math.sin(heading) + lateral * math.cos(heading),
+                       radius + radius * math.sin(a))
+                      for a in (2 * math.pi * i / 12 for i in range(12))])
+    return [rings[0], rings[1], *[[rings[0][i - 1], rings[0][i], rings[1][i], rings[1][i - 1]]
+                                 for i in range(12)]]
+
+
 def _steering_lines(info):
-    psi = info["psi"]
-    lateral_x, lateral_y = -math.sin(psi), math.cos(psi)
-    for _, x, y, delta_deg, half_track, _ in info["axles"]:
-        ends = [(x + sign * lateral_x * half_track, y + sign * lateral_y * half_track)
-                for sign in (-1, 1)]
-        yield [(wheel_x, wheel_y, 0) for wheel_x, wheel_y in ends]
-        angle = psi + math.radians(delta_deg)
-        dx, dy = 0.45 * math.cos(angle), 0.45 * math.sin(angle)
-        for wheel_x, wheel_y in ends:
+    for axle in info["axles"]:
+        banks = hydraulic_wheel_banks(axle, info["psi"])
+        yield [(x, y, 0) for x, y, _ in banks]
+        for wheel_x, wheel_y, angle in banks:
+            dx, dy = .45 * math.cos(angle), .45 * math.sin(angle)
             yield [(wheel_x - dx, wheel_y - dy, 0), (wheel_x + dx, wheel_y + dy, 0)]
 
 
-def _draw_vehicles(ax, res):
+def _draw_vehicles(ax, res, frames):
     deck_z = res.metrics["deck_height"]
-    cargo_top = res.metrics["total_height"]
-    tractor_z = res.metrics["tractor_height"]
+    cargo_top = res.metrics.get("cargo_top", res.metrics["total_height"])
+    tractor_z = res.metrics["tractor_height"] or 3.0
     # 将所有三维面交给同一个 collection，旋转时按观察方向排序。
     faces, fills, edges, steering = [], [], [], []
-    for frame in res.vehicle_frames:
+    for frame in frames:
         _, _, body, deck, cargo = frame[:5]
         plate = _prism_faces(deck, deck_z - min(0.12, deck_z * 0.1), deck_z)
         load = _prism_faces(cargo, deck_z, cargo_top)
         faces.extend(plate + load)
         fills.extend([_DECK] * len(plate) + ["#62a38d"] * (len(load) - 1) + [_CARGO])
         edges.extend([_INK] * len(plate) + [_CARGO_EDGE] * len(load))
-        if res.hydraulic and len(frame) > 5 and frame[5]:
-            steering.extend(_steering_lines(frame[5]))
-        # 牵引车：机械车取合并几何末项；液压车取第 7 项纯绘图几何
-        tractor = None
-        if not res.hydraulic and body.geom_type == "MultiPolygon":
-            tractor = body.geoms[-1]
-        elif res.hydraulic and len(frame) > 6 and frame[6] is not None:
-            tractor = frame[6]
-        if tractor is not None:
-            if tractor_z > 0:
-                cab = _prism_faces(tractor, 0, tractor_z)
-                faces.extend(cab)
-                fills.extend([_INK] * len(cab))
-                edges.extend([_INK] * len(cab))
-            else:
-                _plane(ax, tractor, facecolor="#d5e1ee", edgecolor=_INK,
-                       linestyle="--", linewidth=1.1, zorder=5)
+        if res.full_trailer:
+            info = frame[5]
+            link_height = deck_z * .5
+            link_faces = _prism_faces(info["drawbar"], link_height, link_height + .08)
+            faces.extend(link_faces)
+            fills.extend(["#c29957"] * len(link_faces))
+            edges.extend(["#94651d"] * len(link_faces))
+        wheel_axles = mechanical_axles(frame, res.metrics)
+        for wheels in wheel_axles:
+            steering.append([(*wheel.center, 0) for wheel in wheels])
+            for wheel in wheels:
+                direction = wheel_direction_segment(*wheel.center, wheel.heading, MECHANICAL_TIRE_RADIUS)
+                steering.append([(*point, 0) for point in direction])
+        if res.hydraulic:
+            info = frame[5]
+            steering.extend(_steering_lines(info))
+            tire_rows = ((hydraulic_tire_radius(axle),
+                          hydraulic_tire_layout(axle, info["psi"], info["n_tires"], info["tire_columns"])[1])
+                         for axle in info["axles"])
+        else:
+            radius = min(MECHANICAL_TIRE_RADIUS, deck_z * .45,
+                         .44 * res.metrics.get("trailer_axle_spacing", 1.5))
+            tire_rows = ((radius, tires) for _, tires in mechanical_trailer_tires(frame, res.metrics, wheel_axles))
+        for radius, tires in tire_rows:
+            for x, y, yaw, width in tires:
+                rubber = _wheel_faces(x, y, yaw, radius, width)
+                faces.extend(rubber)
+                fills.extend(["#495763"] * len(rubber))
+                edges.extend(["#334451"] * len(rubber))
+        towing = display_tractor(frame, res.metrics, wheel_axles)
+        if towing is None:
+            continue
+        if "drawbar" in towing:
+            ax.plot(*zip(*towing["drawbar"]), zs=deck_z * .5, color=_INK, lw=1.8)
+            first, second, tip = towing["fork"]
+            ax.plot(*zip(first, tip, second), zs=deck_z * .5, color=_INK, lw=1.2)
+        chassis_top = tractor_z * .38
+        details = [(part, chassis_top * .6, chassis_top, _INK)
+                   for part in (*towing["rails"], towing["rear_crossmember"], towing["bumper"])]
+        details.extend(((towing["cab"], chassis_top, tractor_z, "#e2ebf3"),
+                        (towing["ballast"], chassis_top, chassis_top + tractor_z * .14, "#7291a9"),
+                        (towing["windshield"], tractor_z + .005, tractor_z + .015, "#7b9dbb"),
+                        (towing["roof"], tractor_z + .004, tractor_z + .012, "#f6f9fc")))
+        for part, low, high, color in details:
+            surface = _prism_faces(part, low, high)
+            faces.extend(surface)
+            fills.extend([color] * len(surface))
+            edges.extend([_INK] * len(surface))
+        tire_radius = min(towing["wheel_length"] / 2, chassis_top * .55)
+        for x, y, yaw, width in towing["tires"]:
+            rubber = _wheel_faces(x, y, yaw, tire_radius, width)
+            faces.extend(rubber)
+            fills.extend(["#495763"] * len(rubber))
+            edges.extend(["#334451"] * len(rubber))
     if steering:
         ax.add_collection3d(art3d.Line3DCollection(steering, colors=_AXLE, linewidths=1.45,
                                                   zorder=5))
@@ -100,6 +150,23 @@ def _draw_ground(ax, res):
     _plane(ax, res.cargo_sweep, facecolor="none", edgecolor=_CARGO_EDGE,
            linestyle="--", linewidth=1.2, zorder=3)
     overrun_legend = {}
+    if res.cad_road is not None:
+        check = res.cad_road
+        _plane(ax, check.boundary, z=.015, facecolor="none", edgecolor="#21697b",
+               linestyle="--", linewidth=1.4, zorder=4)
+        for outside in (check.vehicle_outside, check.cargo_outside):
+            _plane(ax, outside, z=.018, facecolor="#ebaeae", edgecolor=_EXCESS,
+                   linewidth=.9, alpha=.65, zorder=4)
+        overrun_legend["DXF 路面"] = Line2D([0], [0], color="#21697b", ls="--", label="DXF 路面")
+    for check in res.obstacle_checks:
+        color = _EXCESS if check.contact else "#9c6721"
+        if check.padding:
+            _plane(ax, check.exclusion, z=.012, facecolor="none", edgecolor=color,
+                   linewidth=.9, linestyle="--", zorder=4)
+        _plane(ax, check.footprint, z=.02, facecolor="#fae7c5", edgecolor=color,
+               linewidth=1.1, zorder=5)
+    if res.obstacle_checks:
+        overrun_legend["路内障碍"] = Patch(fc="#fae7c5", ec="#9c6721", label="路内障碍")
     for body, geometry in (("vehicle", res.vehicle_overrun), ("cargo", res.cargo_overrun)):
         if geometry is None or geometry.is_empty:
             continue
@@ -110,6 +177,14 @@ def _draw_ground(ax, res):
         label = "容差内侵入" if ok else "超限区域"
         overrun_legend[label] = Patch(fc=fill, ec=color, label=label)
     path = res.travel_path
+    if res.scene == "arc":
+        m = res.metrics
+        radius = m["r_centerline"]
+        cx, cy = m["turn_center"]
+        angle = math.radians(m["turn_deg"])
+        points = [(cx + radius * math.cos(angle * i / 100),
+                   cy + radius * math.sin(angle * i / 100)) for i in range(101)]
+        ax.plot(*zip(*points), zs=0, color=_MUTED, ls=":", lw=.85)
     if len(path) > 1:
         xs, ys = zip(*path)
         ax.plot(xs, ys, zs=0, color=_INK, lw=0.95, ls="--", zorder=4)
@@ -123,13 +198,15 @@ def _draw_ground(ax, res):
     return list(overrun_legend.values())
 
 
-def _set_view_limits(ax, res):
+def _set_view_limits(ax, res, frames):
     bounds = [g.bounds for g in (res.road, res.swept) if g is not None and not g.is_empty]
+    bounds.extend(vehicle_footprint(frame, res.metrics).bounds for frame in frames)
     x0 = min(b[0] for b in bounds)
     y0 = min(b[1] for b in bounds)
     x1 = max(b[2] for b in bounds)
     y1 = max(b[3] for b in bounds)
-    z1 = max(res.metrics["total_height"], res.metrics["tractor_height"]) * 1.35
+    display_tractor_height = res.metrics["tractor_height"] or 3.0
+    z1 = max(res.metrics["total_height"], display_tractor_height) * 1.35
     pad = 0.04 * max(x1 - x0, y1 - y0)
     xlim = (x0 - pad, x1 + pad)
     if res.metrics.get("turn_direction") == "右转":
@@ -147,8 +224,9 @@ def build_3d_figure(res, figsize=(12, 10)):
                       computed_zorder=False)
     ax.view_init(*OBLIQUE_VIEW)
     extras = _draw_ground(ax, res)
-    _draw_vehicles(ax, res)
-    _set_view_limits(ax, res)
+    frames = spaced_vehicle_frames(res)
+    _draw_vehicles(ax, res, frames)
+    _set_view_limits(ax, res, frames)
     ax.grid(False)
     for axis in (ax.xaxis, ax.yaxis, ax.zaxis):
         axis.set_major_locator(MaxNLocator(nbins=4))
@@ -160,10 +238,17 @@ def build_3d_figure(res, figsize=(12, 10)):
 
     m = res.metrics
     corner = "圆弧弯道" if res.scene == "arc" else f"直角弯道 · {m['turn_direction']}"
-    vehicle_type = "液压轴线板车全轮转向" if res.hydraulic else "机械挂车铰接尾随"
+    vehicle_type = "液压轴线板车全轮转向" if res.hydraulic else (
+        "机械全挂车 · 牵引杆与前转盘" if res.full_trailer else "机械半挂车 · 牵引销铰接")
+    selection = turn_selection_label(m, res.scene)
+    if selection:
+        vehicle_type += f" · {selection}"
     fig.text(.055, .953, f"{corner} / 三维扫掠", ha="left", va="top",
              family=_FONT, color=_INK, weight="bold", fontsize=23)
-    fig.text(.055, .900, f"{vehicle_type}  ·  平面扫掠投影与车货外廓", ha="left", va="top",
+    detail = towing_size_label(m) if "drawbar_length" in m else "平面扫掠投影与车货外廓"
+    if not res.hydraulic and m.get("tractor_front_track") is None:
+        detail += " · 前轮距按车宽示意"
+    fig.text(.055, .900, f"{vehicle_type}  ·  {detail}", ha="left", va="top",
              family=_FONT, color=_MUTED, fontsize=13)
     status_color = "#80551b" if res.pending else "#23664d" if res.pass_ok else _EXCESS
     fig.text(.945, .944, res.verdict, ha="right", va="top", family=_FONT,
@@ -178,12 +263,12 @@ def build_3d_figure(res, figsize=(12, 10)):
     ]
     if res.cargo_sweep is not None and not res.cargo_sweep.is_empty:
         handles.append(Line2D([0], [0], color=_CARGO_EDGE, ls="--", label="外伸货物扫掠"))
-    if res.hydraulic:
-        handles.append(Line2D([0], [0], color=_AXLE, lw=1.4, label="转向轴及轮向"))
-    elif m["tractor_height"] > 0:
-        handles.append(Patch(fc=_INK, label="牵引车"))
-    else:
-        handles.append(Patch(fc="#d5e1ee", ec=_INK, ls="--", label="牵引车平面轮廓"))
+    if res.full_trailer:
+        handles.append(Patch(fc="#c29957", ec="#94651d", label="牵引杆"))
+    axle_label = "转向轴及轮向" if res.hydraulic else "参考轴及轮向"
+    handles.append(Line2D([0], [0], color=_AXLE, lw=1.4, label=axle_label))
+    tractor_label = "牵引车（示意）" if res.hydraulic or not m["tractor_height"] else "牵引车"
+    handles.append(Patch(fc="#e2ebf3", ec=_INK, label=tractor_label))
     fig.legend(handles=handles + extras, loc="lower left", bbox_to_anchor=(.049, .104),
                ncol=5, frameon=False, prop=dict(family=_FONT, size=11.5))
 
