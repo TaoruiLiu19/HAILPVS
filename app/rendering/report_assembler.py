@@ -7,6 +7,7 @@ import datetime
 import os
 import re
 import tempfile
+from io import BytesIO
 
 from docx import Document
 from docx.shared import Pt, Inches, RGBColor
@@ -15,6 +16,7 @@ from docx.enum.text import WD_ALIGN_PARAGRAPH
 
 from ..core.passability import SweepScenarioResult
 from ..rendering.sweep_view import draw_sweep_view
+from ..rendering.trajectory_validation import build_trajectory_figure
 from ..rendering.verdict_style import split_verdict_segments
 
 
@@ -191,6 +193,18 @@ def assemble_and_save(res: SweepScenarioResult, out_path, *, plot_style="classic
             _add_formula_para(doc, line, 12)
     _add_para(doc, f"综合评定：该运输车辆（牵引车-挂车-货物）在该弯道工况下可通行性判定为【{res.verdict}】。", 12, bold=True)
 
+    comparison = res.trajectory_comparison
+    if comparison is not None:
+        _add_param_table(doc, comparison.statistics(), "六、实测轨迹复核")
+        _add_para(doc, f"坐标文件：{comparison.source}。距离按实测点至仿真线段的最近投影量测。"
+                  "本节记录吻合程度，通行性结论依据道路及车辆校核。")
+        figure = build_trajectory_figure(res, comparison)
+        with BytesIO() as buffer:
+            figure.savefig(buffer, format="png", dpi=180)
+            buffer.seek(0)
+            doc.add_picture(buffer, width=Inches(6.2))
+        figure.clear()
+
     doc.save(out_path)
     return out_path
 
@@ -211,14 +225,28 @@ def _assemble_meta(res: SweepScenarioResult):
         ("挂车长度(m)", "t_length"),
         ("挂车宽度(m)", "t_width"),
         ("车板上表面离地高度(m)", "t_deck_height"),
-        ("挂车轴数", "t_axle_count"),
+        ("全挂前轴组轴数", "t_front_axle_count"),
+        ("全挂后轴组轴数" if res.full_trailer else "挂车轴数", "t_axle_count"),
+        ("挂车纵列数", "t_column_count"),
         ("挂车轴距(m)", "t_axle_spacing"),
         ("每轴最大转向角(°)", "t_axle_steer_deg"),
         ("轮距(m)", "t_track_width"),
         ("牵引销至挂车转动中心轴距离(m)", "t_kingpin_to_axle"),
+        ("半挂牵引销退距(m)", "t_kingpin_setback"),
+        ("车头轴数", "tr_axle_count"),
+        ("车头轮胎纵列数（每侧）", "tr_wheel_columns"),
         ("牵引车轴距(m)", "tr_wheelbase"),
         ("牵引车前轮轮距(m)", "tr_track_width"),
-        ("最大转向角(°)", "tr_max_steering_angle_deg"),
+        ("牵引车前轴等效转角限位(°)", "tr_max_steering_angle_deg"),
+        ("牵引车总长(m)", "tr_length"),
+        ("半挂牵引车后悬(m)", "tr_rear_overhang"),
+        ("牵引杆长度(m)", "tr_drawbar_length"),
+        ("尾钩至后轴距离(m)", "ft_hitch_setback"),
+        ("牵引车后悬(m)", "ft_towing_rear_overhang"),
+        ("全挂车前悬(m)", "ft_trailer_front_overhang"),
+        ("全挂车前后轴组距(m)", "ft_wheelbase"),
+        ("前转盘允许转角(°)", "ft_turntable_limit"),
+        ("牵引杆宽度(m)", "ft_drawbar_width"),
         ("最高行驶速度(km/h)", "max_speed_kmh"),
         ("弯道超高率", "superelevation"),
         ("车货总体重心离地高(m)", "combined_cg_height"),

@@ -23,8 +23,8 @@ def save_model(data, path):
         json.dump(data, f, ensure_ascii=False, indent=2)
 
 
-def ensure_suffix(path):
-    """若路径缺少模型后缀则自动补全。"""
-    if not path.endswith(MODEL_SUFFIX):
-        return path + MODEL_SUFFIX
+def ensure_suffix(path, suffix=MODEL_SUFFIX):
+    """Append the desired file extension if needed."""
+    if not path.endswith(suffix):
+        return path + suffix
     return path

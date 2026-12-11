@@ -88,7 +88,8 @@ g = 9.81
 MODEL_SUFFIX = ".model"
 
 # ===== 挂车类型配置 =====
-TRAILER_TYPES = ["重型机械挂车", "液压轴线挂车"]
+FULL_TRAILER_TYPE = "机械全挂车"
+TRAILER_TYPES = ["重型机械挂车", "液压轴线挂车", FULL_TRAILER_TYPE]
 # 各挂车类型每轴轮胎数（用于绘图层示意）
 TRAILER_TIRE_PER_AXLE = {
     "重型机械挂车": 4,
