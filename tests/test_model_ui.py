@@ -19,6 +19,43 @@ def test_non_object_model_rejected(tmp_path):
         load_model(path)
 
 
+def test_settings_opens_internal_methods_and_input_tabs_reveal_invalid_fields(monkeypatch, tmp_path):
+    from PyQt5.QtCore import Qt, QUrl
+    from PyQt5.QtTest import QTest
+
+    monkeypatch.setattr(main_window, "QSettings", lambda *_: QSettings(
+        str(tmp_path / "methods.ini"), QSettings.IniFormat))
+    app = QApplication.instance() or QApplication([])
+    window = main_window.MainWindow()
+    try:
+        window.show()
+        assert window.action_methods in window.settings_menu.actions()
+        window.action_methods.trigger()
+        dialog = window._methods_dialog
+        assert dialog.isVisible() and not dialog.isModal()
+        assert dialog.path.name == "检验方法参考.md"
+        dialog.search.setText("B.2")
+        dialog.find_button.click()
+        assert dialog.browser.textCursor().selectedText() == "B.2"
+        dialog.browser.anchorClicked.emit(QUrl("计算方法说明.md"))
+        assert dialog.path.name == "计算方法说明.md"
+        QTest.keyClick(dialog.search, Qt.Key_Return)
+        assert dialog.path.name == "计算方法说明.md"
+        assert dialog.browser.textCursor().selectedText() == "B.2"
+        dialog.back.click()
+        assert dialog.path.name == "检验方法参考.md"
+        dialog.close()
+
+        assert window.input_tabs.currentIndex() == 0
+        field = window.edits["c_width"]
+        window._focus_invalid_field(f"请填写{field.accessibleName()}")
+        assert window.input_tabs.tabText(window.input_tabs.currentIndex()) == "车辆与货物"
+        assert field.isVisible()
+    finally:
+        window.close()
+        app.processEvents()
+
+
 def test_goldhofer_example_preserves_axlegroup_and_tire_dimensions(monkeypatch, tmp_path):
     from shapely.geometry import Polygon
     from app.rendering.plot_geometry import spaced_vehicle_frames

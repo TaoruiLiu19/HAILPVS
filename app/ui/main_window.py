@@ -4,7 +4,7 @@ import os
 from io import BytesIO
 from pathlib import Path
 
-from PyQt5.QtCore import QSettings, QSignalBlocker, Qt, QUrl
+from PyQt5.QtCore import QSettings, QSignalBlocker, Qt
 from PyQt5.QtGui import QKeySequence, QPixmap, QTextOption
 from PyQt5.QtWidgets import (
     QActionGroup,
@@ -24,13 +24,13 @@ from PyQt5.QtWidgets import (
     QPushButton,
     QScrollArea,
     QSplitter,
+    QTabWidget,
     QTextBrowser,
     QVBoxLayout,
     QWidget,
 )
 
 from config import (
-    ACCEPTANCE_NOTE,
     APP_NAME,
     APP_VERSION,
     EXPORT_PWD,
@@ -70,6 +70,7 @@ from app.rendering.verdict_style import colorize_verdict_html
 
 from .qtutil import _app_font, _primary_screen_geometry
 from .front_axle_dialog import FrontAxleDialog
+from .methods_dialog import MethodsDialog
 from .road_obstacle_dialog import OBSTACLE_ADAPTER, RoadObstacleDialog
 from .cad_obstacle_dialog import CadObstacleImportDialog
 from .sweep_playback import SweepPlaybackDialog
@@ -220,7 +221,6 @@ _FIELD_TOOLTIPS = {
 _CLEARANCE_MODES = {"unknown": "情况待确认", "open": "上方开敞", "obstacle": "有顶部障碍"}
 _EMPTY_PREVIEW = "运行弯道检验后，扫掠图将在此显示"
 _DOCS = Path(__file__).resolve().parents[2] / "docs"
-_STANDARD_URL = "https://xxgk.mot.gov.cn/jigou/glj/202310/t20231008_3924626.html"
 
 
 class MainWindow(QMainWindow):
@@ -231,15 +231,6 @@ class MainWindow(QMainWindow):
         "ng": ("不通过", "#fce9ea", "#a12435"),
         "pending": ("待核实", "#fff3db", "#80551b"),
     }
-    # 右栏顶部结论横幅：通过=绿色，不通过=红色，待核实=橙色
-    _VERDICT_BANNER_STYLE = {
-        "none": ("未运算", "#eef2f7", "#40596e"),
-        "running": ("检验中…", "#dceef9", "#12617e"),
-        "ok": ("通过", "#1e9e5a", "#ffffff"),
-        "ng": ("不通过", "#c53030", "#ffffff"),
-        "pending": ("待核实", "#d99b2b", "#ffffff"),
-    }
-
     def __init__(self):
         super().__init__()
         self.setWindowTitle(f"{APP_NAME}{APP_VERSION}")
@@ -309,11 +300,8 @@ class MainWindow(QMainWindow):
         self.action_front_axle = m_tool.addAction("前轴走线对照…", self.open_front_axle_review)
         m_tool.addSeparator()
         m_tool.addAction("清空检验结果", self.action_clear_result)
-        m_tool.addSeparator()
-        m_tool.addAction("检验方法说明", self.action_show_acceptance)
-        settings_menu = bar.addMenu("设置(&S)")
-        settings_menu.addAction("车头绘图宽高…", self.edit_drawing_dimensions)
-        m_style = settings_menu.addMenu("画图风格")
+        self.settings_menu = bar.addMenu("设置(&S)")
+        m_style = self.settings_menu.addMenu("画图风格")
         self._style_actions = QActionGroup(self)
         self._style_actions.setExclusive(True)
         for style, label in PLOT_STYLES.items():
@@ -323,6 +311,9 @@ class MainWindow(QMainWindow):
             self._style_actions.addAction(action)
             action.setChecked(style == self._plot_style)
         self._style_actions.triggered.connect(self._change_plot_style)
+        self.settings_menu.addAction("车头绘图宽高…", self.edit_drawing_dimensions)
+        self.settings_menu.addSeparator()
+        self.action_methods = self.settings_menu.addAction("方法参考…", self.action_show_acceptance, QKeySequence.HelpContents)
 
     # ================= 界面 =================
     def init_ui(self):
@@ -330,8 +321,8 @@ class MainWindow(QMainWindow):
         central.setObjectName("Workspace")
         self.setCentralWidget(central)
         layout = QVBoxLayout(central)
-        layout.setContentsMargins(15, 10, 15, 15)
-        layout.setSpacing(10)
+        layout.setContentsMargins(12, 8, 12, 12)
+        layout.setSpacing(9)
         layout.addWidget(self._build_header())
 
         workspace = QSplitter(Qt.Horizontal)
@@ -345,7 +336,7 @@ class MainWindow(QMainWindow):
         workspace.addWidget(self.graph_panel)
         workspace.addWidget(self.process_panel)
         workspace.setStretchFactor(1, 1)
-        workspace.setSizes([384, max(400, self.width() - 900), 460])
+        workspace.setSizes([344, max(400, self.width() - 745), 365])
         layout.addWidget(workspace, 1)
         self._sync_inputs()
         self.action_clear_result()
@@ -370,8 +361,8 @@ class MainWindow(QMainWindow):
         header = QFrame()
         header.setObjectName("WorkspaceHeader")
         row = QHBoxLayout(header)
-        row.setContentsMargins(15, 9, 13, 10)
-        row.setSpacing(7)
+        row.setContentsMargins(15, 8, 11, 8)
+        row.setSpacing(6)
         titles = QVBoxLayout()
         titles.setSpacing(2)
         titles.addWidget(self._heading("弯道通过性检验", "WorkspaceTitle"))
@@ -385,8 +376,7 @@ class MainWindow(QMainWindow):
         examples_button.setMinimumHeight(32)
         examples_button.setMenu(self.examples_menu)
         row.addWidget(examples_button)
-        for label, action in (("打开", self.action_open), ("保存", self.action_save),
-                              ("方法参考", self.action_show_acceptance)):
+        for label, action in (("打开", self.action_open), ("保存", self.action_save)):
             button = QPushButton(label)
             button.setObjectName("HeaderButton")
             button.setMinimumHeight(32)
@@ -397,30 +387,34 @@ class MainWindow(QMainWindow):
         self.btn_export.setMinimumHeight(32)
         self.btn_export.clicked.connect(self.export_word)
         row.addWidget(self.btn_export)
+        settings = QPushButton("设置")
+        settings.setObjectName("HeaderButton")
+        settings.setMinimumHeight(32)
+        settings.setMenu(self.settings_menu)
+        row.addWidget(settings)
         return header
 
     def _build_inputs(self):
         panel, layout = self._panel("InputPanel", 340)
         layout.addWidget(self._heading("工况参数"))
-        guide = QLabel("① 选弯道与挂车　② 填车货与道路尺寸　③ 点运行检验")
-        guide.setObjectName("InputGuide")
-        guide.setWordWrap(True)
-        layout.addWidget(guide)
-        form = QWidget()
-        form.setObjectName("ConditionForm")
-        form_layout = QVBoxLayout(form)
-        form_layout.setContentsMargins(0, 0, 4, 1)
-        form_layout.setSpacing(10)
-        self._build_road_groups(form_layout)
-        self._build_vehicle_groups(form_layout)
-        self._build_stability_group(form_layout)
-        form_layout.addStretch(1)
-        scroll = QScrollArea()
-        scroll.setObjectName("FormScroll")
-        scroll.setWidgetResizable(True)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        scroll.setWidget(form)
-        layout.addWidget(scroll, 1)
+        self.input_tabs = QTabWidget(objectName="InputTabs", accessibleName="工况参数分类")
+        self.input_tabs.setDocumentMode(True)
+        self.input_tabs.tabBar().setDrawBase(False)
+        for label, builder in (("道路与净空", self._build_road_groups),
+                               ("车辆与货物", self._build_vehicle_groups),
+                               ("稳定性", self._build_stability_group)):
+            page = QWidget(objectName="ConditionForm")
+            page_layout = QVBoxLayout(page)
+            page_layout.setContentsMargins(0, 4, 4, 1)
+            page_layout.setSpacing(9)
+            builder(page_layout)
+            page_layout.addStretch(1)
+            scroll = QScrollArea(objectName="FormScroll")
+            scroll.setWidgetResizable(True)
+            scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+            scroll.setWidget(page)
+            self.input_tabs.addTab(scroll, label)
+        layout.addWidget(self.input_tabs, 1)
         self.btn_calc = QPushButton("运行弯道检验")
         self.btn_calc.setObjectName("RunButton")
         self.btn_calc.setMinimumHeight(40)
@@ -433,10 +427,6 @@ class MainWindow(QMainWindow):
         title = QHBoxLayout()
         title.setSpacing(6)
         title.addWidget(self._heading("扫掠图"))
-        self.lbl_status = QLabel()
-        self.lbl_status.setAlignment(Qt.AlignCenter)
-        self.lbl_status.setMinimumWidth(61)
-        title.addWidget(self.lbl_status)
         title.addStretch(1)
         self.btn_preview = QPushButton()
         self.btn_preview.clicked.connect(self.open_image_viewer)
@@ -486,17 +476,19 @@ class MainWindow(QMainWindow):
 
     def _build_process(self):
         panel, layout = self._panel("ProcessPanel", 340)
-        self.verdict_banner = QLabel()
-        self.verdict_banner.setObjectName("VerdictBanner")
-        self.verdict_banner.setAlignment(Qt.AlignCenter)
-        self.verdict_banner.setMinimumHeight(46)
-        layout.addWidget(self.verdict_banner)
+        title = QHBoxLayout()
+        title.addWidget(self._heading("计算过程"), 1)
+        self.lbl_status = QLabel()
+        self.lbl_status.setAlignment(Qt.AlignCenter)
+        self.lbl_status.setMinimumWidth(72)
+        self.lbl_status.setAccessibleName("检验状态")
+        title.addWidget(self.lbl_status)
+        layout.addLayout(title)
         self.reverse_label = QLabel()
         self.reverse_label.setObjectName("ReverseHint")
         self.reverse_label.setWordWrap(True)
         self.reverse_label.setVisible(False)
         layout.addWidget(self.reverse_label)
-        layout.addWidget(self._heading("计算过程"))
         self.process_sections = QComboBox()
         self.process_sections.setObjectName("ProcessSections")
         self.process_sections.setMinimumHeight(32)
@@ -516,20 +508,9 @@ class MainWindow(QMainWindow):
         return panel
 
     def _build_methods(self):
-        dialog = QDialog(self)
-        dialog.setWindowTitle("检验方法参考")
-        dialog.resize(870, 690)
-        layout = QVBoxLayout(dialog)
-        self.methods_document = QTextBrowser()
-        self.methods_document.setOpenExternalLinks(True)
-        self.methods_document.document().setDocumentMargin(24)
-        self.methods_document.document().setBaseUrl(QUrl.fromLocalFile(str(_DOCS) + os.sep))
-        try:
-            reference = (_DOCS / "检验方法参考.md").read_text(encoding="utf-8")
-        except OSError:
-            reference = f"# 检验方法参考\n\n{ACCEPTANCE_NOTE}\n\n[交通运输部发布公告]({_STANDARD_URL})"
-        self.methods_document.setMarkdown(reference)
-        layout.addWidget(self.methods_document)
+        dialog = MethodsDialog(_DOCS, self)
+        dialog.example_requested.connect(self.action_example)
+        self.methods_document = dialog.browser
         return dialog
 
     # ---- 工况表单 ----
@@ -663,10 +644,16 @@ class MainWindow(QMainWindow):
         """按校验错误里的字段中文名定位并聚焦对应输入框，减少来回找字段。"""
         for edits in (self.edits, self._arc_edits, self._right_edits):
             for key, edit in edits.items():
-                if not edit.isVisible():
+                if edit.isHidden():
                     continue
                 name = edit.accessibleName()
                 if name and name in message:
+                    for index in range(self.input_tabs.count()):
+                        page = self.input_tabs.widget(index)
+                        if page.isAncestorOf(edit):
+                            self.input_tabs.setCurrentIndex(index)
+                            page.ensureWidgetVisible(edit)
+                            break
                     edit.setFocus()
                     if isinstance(edit, QLineEdit):
                         edit.selectAll()
@@ -694,13 +681,6 @@ class MainWindow(QMainWindow):
             "QLabel {"
             f"background-color: {bg}; color: {fg}; border-radius: 7px;"
             "padding: 4px 8px; font-size: 9pt; font-weight: 700;}")
-        verdict, vbg, vfg = self._VERDICT_BANNER_STYLE.get(
-            state, self._VERDICT_BANNER_STYLE["none"])
-        self.verdict_banner.setText(verdict)
-        self.verdict_banner.setStyleSheet(
-            "QLabel {"
-            f"background-color: {vbg}; color: {vfg}; border-radius: 8px;"
-            "padding: 6px 10px; font-size: 14pt; font-weight: 700;}")
         hint = getattr(self.cur_result, "reverse", None) if self.cur_result else None
         self.reverse_label.setVisible(bool(hint))
         if hint:
