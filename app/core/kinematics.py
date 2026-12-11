@@ -516,7 +516,8 @@ def axle_steering_geoms(base_x, base_y, psi, trailer, rho, na=None, locked_axles
 def hydraulic_arc_trajectory(bundle: InputBundle, b12, radius, turn_deg,
                              straight=6.0, dt=0.05, draw_step=8,
                              center=(0.0, 0.0), *, max_step=None,
-                             include_envelope=True, exit_straight=None, turn_frames=None):
+                             include_envelope=True, exit_straight=None, turn_frames=None,
+                             include_towing=True):
     """液压轴线挂车专属刚性圆周轨迹（D5：行为区分可视化）。
 
     整车刚体绕转弯圆心 O 以 radius 为半径做匀速圆周运动（无铰接尾摆），
@@ -586,14 +587,15 @@ def hydraulic_arc_trajectory(bundle: InputBundle, b12, radius, turn_deg,
                         "steering_limit_deg": allowed,
                         "n_tires": _axle_tire_count(tl), "tire_columns": tl.column_count}))
 
-    vgeoms = _attach_hydraulic_towing(bundle, vgeoms)
+    if include_towing:
+        vgeoms = attach_hydraulic_towing(bundle, vgeoms)
 
     from .swept_path import polylist_to_multipoly
     swept = polylist_to_multipoly(vgeoms) if include_envelope else None
     return vgeoms, swept
 
 
-def _attach_hydraulic_towing(bundle, frames):
+def attach_hydraulic_towing(bundle, frames):
     """沿车板前牵引点轨迹放置牵引杆和车头。车头为展示用近似，不参与 B.1.2 校核。"""
     from .tractor_drawing import tractor_drawing
 

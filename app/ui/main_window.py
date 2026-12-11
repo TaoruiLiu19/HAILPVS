@@ -61,9 +61,8 @@ from app.core.datamodel import (
     TrailerParams,
 )
 from app.core.passability import run_scene
-from app.model.cad_obstacles import open_cad_obstacles
 from app.model.examples import EXAMPLE_GROUPS, EXAMPLE_ROOT
-from app.model.project import ensure_suffix, load_model, save_model
+from app.model.project import OBSTACLE_ADAPTER, ensure_suffix, load_model, save_model
 from app.rendering.sweep_view import PLOT_STYLES, draw_sweep_view, road_invasion
 from app.rendering.sweep_dxf import save_sweep_dxf
 from app.rendering.verdict_style import colorize_verdict_html
@@ -71,8 +70,6 @@ from app.rendering.verdict_style import colorize_verdict_html
 from .qtutil import _app_font, _primary_screen_geometry
 from .front_axle_dialog import FrontAxleDialog
 from .methods_dialog import MethodsDialog
-from .road_obstacle_dialog import OBSTACLE_ADAPTER, RoadObstacleDialog
-from .cad_obstacle_dialog import CadObstacleImportDialog
 from .sweep_playback import SweepPlaybackDialog
 from .trajectory_dialog import TrajectoryDialog
 from .widgets import (
@@ -294,6 +291,8 @@ class MainWindow(QMainWindow):
         m_file.addAction("另存为", self.action_saveas, QKeySequence.SaveAs)
         self.action_export_dxf = m_file.addAction("导出扫掠 DXF…", self.export_sweep_dxf)
         self.action_export_dxf.setEnabled(False)
+        self.action_export_png = m_file.addAction("导出扫掠 PNG…", self.save_sweep_img)
+        self.action_export_png.setEnabled(False)
         m_file.addSeparator()
         m_file.addAction("退出系统", self.close)
         m_tool = bar.addMenu("工具(&T)")
@@ -336,7 +335,7 @@ class MainWindow(QMainWindow):
         workspace.addWidget(self.graph_panel)
         workspace.addWidget(self.process_panel)
         workspace.setStretchFactor(1, 1)
-        workspace.setSizes([344, max(400, self.width() - 745), 365])
+        workspace.setSizes([430, max(330, self.width() - 928), 456])
         layout.addWidget(workspace, 1)
         self._sync_inputs()
         self.action_clear_result()
@@ -430,11 +429,17 @@ class MainWindow(QMainWindow):
         title.addStretch(1)
         self.btn_preview = QPushButton()
         self.btn_preview.clicked.connect(self.open_image_viewer)
-        self.btn_save_img = QPushButton("保存 PNG")
+        self.btn_save_img = QPushButton("导出 PNG")
         self.btn_save_img.clicked.connect(self.save_sweep_img)
+        self.btn_save_cad = QPushButton("导出 CAD")
+        self.btn_save_cad.setEnabled(False)
+        self.btn_save_cad.setToolTip("导出可编辑的 AutoCAD DXF 图纸")
+        self.btn_save_cad.clicked.connect(self.export_sweep_dxf)
+        self.action_export_dxf.changed.connect(lambda: self.btn_save_cad.setEnabled(self.action_export_dxf.isEnabled()))
         self._update_plot_controls()
         title.addWidget(self.btn_preview)
         title.addWidget(self.btn_save_img)
+        title.addWidget(self.btn_save_cad)
         layout.addLayout(title)
         self.scenario_label = self._heading("", "ScenarioLabel")
         self.scenario_label.setWordWrap(True)
@@ -567,20 +572,6 @@ class MainWindow(QMainWindow):
         self._add_edits(form, [("最小顶部净空 (m)", "vertical_clearance", "")], self.edits)
         self.edits["vertical_clearance"].setPlaceholderText("填实测值")
         self.edits["vertical_clearance"].setToolTip("沿通行路径，路面到最低顶部障碍物底面的最小垂直距离。")
-        self.btn_road_obstacles = QPushButton("编辑路内障碍")
-        self.btn_road_obstacles.clicked.connect(self.edit_road_obstacles)
-        self._add_row(form, "road_obstacles", "路内障碍", self.btn_road_obstacles)
-        cad_controls = QWidget()
-        cad_row = QHBoxLayout(cad_controls)
-        cad_row.setContentsMargins(0, 0, 0, 0)
-        self.btn_cad_boundary = QPushButton("导入路面 DXF")
-        self.btn_cad_boundary.clicked.connect(self.import_cad_boundary)
-        cad_row.addWidget(self.btn_cad_boundary, 1)
-        self.btn_remove_cad = QPushButton("移除")
-        self.btn_remove_cad.clicked.connect(self.remove_cad_boundary)
-        self.btn_remove_cad.hide()
-        cad_row.addWidget(self.btn_remove_cad)
-        self._add_row(form, "cad_boundary", "实测路面", cad_controls)
         layout.addWidget(road)
 
     def _build_vehicle_groups(self, layout):
@@ -972,15 +963,14 @@ class MainWindow(QMainWindow):
     def _update_plot_controls(self):
         labels = {"classic": "放大", "3d": "旋转查看", "playback": "打开回放"}
         self.btn_preview.setText(labels[self._plot_style])
-        self.btn_save_img.setVisible(self._plot_style != "playback")
 
     def _render_sweep_preview(self):
         self._orig_pixmap = None
         self.btn_preview.setEnabled(False)
-        self.btn_save_img.setEnabled(False)
+        self._enable_png_export(False)
         try:
             with BytesIO() as image:
-                draw_sweep_view(self.cur_result, image, style=self._plot_style)
+                draw_sweep_view(self.cur_result, image, dpi=120, style=self._plot_style)
                 pm = QPixmap()
                 if not pm.loadFromData(image.getvalue(), "PNG"):
                     raise ValueError("无法读取生成的扫掠图")
@@ -992,7 +982,11 @@ class MainWindow(QMainWindow):
             self.img_label.set_preview(pm)
             playback = self._plot_style == "playback"
             self.btn_preview.setEnabled(not playback or len(self.cur_result.playback_frames) > 1)
-            self.btn_save_img.setEnabled(not playback)
+            self._enable_png_export(True)
+
+    def _enable_png_export(self, enabled):
+        self.btn_save_img.setEnabled(enabled)
+        self.action_export_png.setEnabled(enabled)
 
     def _render_result(self, res):
         sections, html = [], []
@@ -1115,16 +1109,19 @@ class MainWindow(QMainWindow):
         QMessageBox.information(self, "导出成功", f"扫掠图已保存至 {target}")
 
     def save_sweep_img(self):
-        if self._plot_style == "playback":
-            return
-        if self._orig_pixmap is None:
+        result = self.cur_result
+        if result is None or self._orig_pixmap is None:
             QMessageBox.information(self, "提示", "请先运行检验生成扫掠图。")
             return
         path, _ = QFileDialog.getSaveFileName(self, "保存扫掠图", "sweep.png",
                                               "PNG 图片 (*.png)")
-        if path:
-            if not self._orig_pixmap.save(path if path.lower().endswith(".png") else path + ".png"):
-                QMessageBox.warning(self, "保存失败", "无法保存扫掠图。")
+        if not path:
+            return
+        try:
+            target = path if path.lower().endswith(".png") else ensure_suffix(path, ".png")
+            draw_sweep_view(result, target, style=self._plot_style)
+        except (ValueError, OSError) as exc:
+            QMessageBox.warning(self, "PNG 导出失败", str(exc))
 
     def open_image_viewer(self):
         if self._orig_pixmap is None:
@@ -1183,51 +1180,6 @@ class MainWindow(QMainWindow):
             dialog.deleteLater()
 
     # ================= 模型持久化 =================
-    def _update_obstacle_button(self):
-        self.btn_road_obstacles.setText(
-            f"编辑路内障碍（{len(self.road_obstacles)}）" if self.road_obstacles else "编辑路内障碍")
-
-    def _set_cad_boundary(self, boundary):
-        self.cad_boundary = boundary
-        self.btn_cad_boundary.setText("更换路面 DXF" if boundary is not None else "导入路面 DXF")
-        self.btn_remove_cad.setVisible(boundary is not None)
-
-    def import_cad_boundary(self):
-        if not self.btn_calc.isEnabled():
-            return
-        path, _ = QFileDialog.getOpenFileName(self, "打开测绘路面", "", "AutoCAD DXF (*.dxf)")
-        if not path:
-            return
-        try:
-            drawing = open_cad_obstacles(path)
-        except (ValueError, OSError) as exc:
-            QMessageBox.warning(self, "无法导入路面", str(exc))
-            return
-        dialog = CadObstacleImportDialog(drawing, 1, self, road_boundary=True)
-        try:
-            if dialog.exec_() == QDialog.Accepted and dialog.obstacles:
-                self._set_cad_boundary(dialog.obstacles[0])
-                self.action_clear_result()
-        finally:
-            dialog.deleteLater()
-
-    def remove_cad_boundary(self):
-        if self.btn_calc.isEnabled():
-            self._set_cad_boundary(None)
-            self.action_clear_result()
-
-    def edit_road_obstacles(self):
-        if not self.btn_calc.isEnabled():
-            return
-        dialog = RoadObstacleDialog(self.road_obstacles, self)
-        try:
-            if dialog.exec_() == QDialog.Accepted and dialog.obstacles != self.road_obstacles:
-                self.road_obstacles = dialog.obstacles
-                self._update_obstacle_button()
-                self.action_clear_result()
-        finally:
-            dialog.deleteLater()
-
     def _form_snapshot(self):
         data = self.pack_model_data()
         data.pop("saved_at")
@@ -1263,8 +1215,7 @@ class MainWindow(QMainWindow):
         boundary = PolygonObstacle.model_validate(stored_boundary) if stored_boundary is not None else None
         self.action_clear_result()
         self.road_obstacles = obstacles
-        self._update_obstacle_button()
-        self._set_cad_boundary(boundary)
+        self.cad_boundary = boundary
         # 兼容先前通过设置弹窗保存的尺寸，以及直接使用 tr_* 字段的示例。
         d = dict(d)
         if "t_column_count" not in d:
@@ -1378,7 +1329,7 @@ class MainWindow(QMainWindow):
         self._orig_pixmap = None
         self.img_label.set_preview(placeholder=_EMPTY_PREVIEW)
         self.btn_preview.setEnabled(False)
-        self.btn_save_img.setEnabled(False)
+        self._enable_png_export(False)
         self.btn_export.setEnabled(False)
         self.action_export_dxf.setEnabled(False)
         self.btn_trace.setEnabled(False)

@@ -10,6 +10,7 @@
 """
 from __future__ import annotations
 import math
+from collections.abc import Mapping
 from dataclasses import dataclass
 from html import escape
 from itertools import chain
@@ -30,7 +31,7 @@ from config import (FULL_TRAILER_TYPE, TURN_SAFE_CLEARANCE, TURN_SAFE_CLEARANCE_
                     SIM_DT, SIM_TURN_SPEED)
 from .datamodel import InputBundle, PolygonObstacle
 from .intrusion import RoadIntrusion
-from .kinematics import (TractorTrailerKinematics, run_profile,
+from .kinematics import (TractorTrailerKinematics, attach_hydraulic_towing, run_profile,
                          build_trajectory_geoms, hydraulic_turn_radii,
                          hydraulic_arc_trajectory, hydraulic_rigid_sweep_radii)
 from .swept_path import vehicle_and_cargo_sweep
@@ -1197,7 +1198,8 @@ def _simulate_right_angle(bundle, turn_deg, r_path, corner_xy, max_step, extensi
         b12 = hydraulic_turn_radii(bundle, actual_turn_radius=r_path)
         vgeoms, _ = hydraulic_arc_trajectory(
             bundle, b12, r_path, turn_deg, center=(cx, cy), max_step=max_step,
-            straight=approach, include_envelope=False, exit_straight=exit_straight, turn_frames=turn_frames)
+            straight=approach, include_envelope=False, exit_straight=exit_straight,
+            turn_frames=turn_frames, include_towing=False)
         return vgeoms, tuple(turn_frames)
 
     delta = math.atan(kin.wheelbase / r_path)
@@ -1414,15 +1416,47 @@ def _playback_road_length(bundle, width, path_offset):
     return max(_ROAD_STRAIGHT, _departure_length(bundle) + reach + width + path_offset + _STRAIGHT)
 
 
+class _PlaybackFrameClearances(Mapping):
+    """保留已裁剪的外廓，在回放访问某帧时按原精度量测并缓存。"""
+
+    def __init__(self, road, candidates):
+        self.measure = RoadIntrusion(road)
+        self.boundary = road.boundary
+        self.candidates = candidates
+        self.cache = {}
+
+    def __iter__(self):
+        return iter(self.candidates)
+
+    def __len__(self):
+        return len(self.candidates)
+
+    def __getitem__(self, index):
+        if index not in self.cache:
+            closest = None
+            for body, shape, outside in self.candidates[index]:
+                if outside:
+                    check = self.measure.measure(shape)
+                    start = Point(check.point) if check.point is not None else shape.representative_point()
+                    meters = -check.depth if check.point is not None else -start.distance(self.measure.road)
+                else:
+                    start, meters = shape, shape.distance(self.boundary)
+                if closest is None or meters < closest[0] - 1e-9:
+                    closest = (meters, body, start)
+            meters, body, start = closest
+            first, second = nearest_points(start, self.boundary)
+            self.cache[index] = PlaybackClearance(index, meters, body, first.coords[0], second.coords[0])
+        return self.cache[index]
+
+
 def _measure_playback_clearance(frames, road):
-    """返回全程最小间距与逐帧间距，越界时取找到的侵入点深度的负值。"""
+    """返回全程最小间距与按需精算的逐帧间距。"""
     if road.is_empty or not road.is_valid:
         return None, {}
-    boundary = road.boundary
     coverage = prep(road)
-    measure = RoadIntrusion(road)
-    best = None
-    by_frame = {}
+    candidates = {}
+    by_frame = _PlaybackFrameClearances(road, candidates)
+    outside_frames = []
     for index, frame in enumerate(frames):
         _, _, envelope, deck, cargo = frame[:5]
         bodies = [("车板", deck), ("货物", cargo)]
@@ -1430,28 +1464,40 @@ def _measure_playback_clearance(frames, road):
             bodies.append(("牵引车", envelope.geoms[-1]))
         if len(frame) > 5 and frame[5] and "full_trailer_joints" in frame[5]:
             bodies.append(("牵引杆", frame[5]["drawbar"]))
-        closest = None
+        shapes = []
         for body, shape in bodies:
             if coverage.covers(shape):
-                meters = shape.distance(boundary)
-                start_geometry = shape
+                shapes.append((body, shape, False))
             else:
                 outside = shape.difference(road)
                 if outside.is_empty:
                     continue
-                check = measure.measure(outside)
-                start_geometry = Point(check.point) if check.point is not None else outside.representative_point()
-                meters = -check.depth if check.point is not None else -start_geometry.distance(road)
-            if closest is None or meters < closest[0] - 1e-9:
-                closest = (meters, body, start_geometry)
-        if closest is None:
-            continue
-        meters, body, start_geometry = closest
-        first, second = nearest_points(start_geometry, boundary)
-        measured = PlaybackClearance(index, meters, body, first.coords[0], second.coords[0])
-        by_frame[index] = measured
+                shapes.append((body, outside, True))
+        if shapes:
+            candidates[index] = shapes
+            if any(outside for _, _, outside in shapes):
+                outside_frames.append(index)
+
+    # 沿越界帧稀疏取样，先确定一个已量测的深度。
+    sample_step = max(1, len(outside_frames) // 8)
+    seed = max((-by_frame[index].meters for index in outside_frames[::sample_step]), default=0.)
+    # 给每帧的比较容差留出余量，按原顺序比较精算结果以保留先出现的姿态。
+    floor = seed - (len(candidates) + 2) * 1e-9
+    best = None
+    for index, shapes in candidates.items():
+        if floor > 0 and index not in by_frame.cache:
+            for _, shape, outside in shapes:
+                if not outside:
+                    continue
+                check = by_frame.measure.measure(shape, depth_floor=floor - 2e-9)
+                upper = check.upper if check.point is not None else shape.representative_point().distance(road)
+                if upper >= floor:
+                    break
+            else:
+                continue
+        measured = by_frame[index]
         # 对相同间距保留先出现的姿态，避免几何舍入把标记跳到另一帧。
-        if best is None or meters < best.meters - 1e-9:
+        if best is None or measured.meters < best.meters - 1e-9:
             best = measured
     return best, by_frame
 
@@ -1557,6 +1603,8 @@ def run_right_angle_scene(bundle: InputBundle, *, with_playback_clearance=True) 
     (r_path, vgeoms, split, sweep_step, turn_frames), obstacle_search = _ra_best_radius(
         bundle, turn_deg, measurement_road if road.obstacles or road.cad_boundary else road_poly,
         corner_xy, cands, width_limit, deltaW2)
+    if hydraulic:
+        vgeoms = attach_hydraulic_towing(bundle, vgeoms)
 
     # —— 在选定半径下量测扫掠带 ——
     center = _ra_turn_center(corner_xy, r_path, turn_deg)

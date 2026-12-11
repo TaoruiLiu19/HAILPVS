@@ -655,11 +655,10 @@ def test_full_trailer_result_replays_peak_and_exports_component_checks(monkeypat
         app.processEvents()
 
 
-def test_road_obstacle_editor_roundtrip_and_contact_replay(monkeypatch, tmp_path):
+def test_saved_road_obstacles_roundtrip_and_contact_replay(monkeypatch, tmp_path):
     from docx import Document
     from PyQt5.QtCore import QUrl
     from app.rendering.report_assembler import assemble_and_save
-    from app.ui.road_obstacle_dialog import RoadObstacleDialog
     from app.ui.sweep_playback import SweepPlaybackDialog
 
     monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
@@ -670,7 +669,7 @@ def test_road_obstacle_editor_roundtrip_and_contact_replay(monkeypatch, tmp_path
     try:
         fixture = next(EXAMPLE_ROOT.glob("示例11_*.model"))
         window.action_example(fixture.name)
-        assert "（2）" in window.btn_road_obstacles.text()
+        assert len(window.road_obstacles) == 2
         window.run_calc()
         result = window.cur_result
         assert result is not None and result.full_trailer and result.verdict == "不通过"
@@ -696,23 +695,13 @@ def test_road_obstacle_editor_roundtrip_and_contact_replay(monkeypatch, tmp_path
         window.text_result.anchorClicked.emit(QUrl("replay:obstacle-0"))
         assert opened
 
-        def edit(dialog):
-            dialog.table.item(0, 3).setText("0")
-            dialog.accept()
-            assert "长 (m)" in dialog.error_label.text()
-            dialog.table.item(0, 3).setText("0.18")
-            dialog.accept()
-            return dialog.result()
-
-        monkeypatch.setattr(RoadObstacleDialog, "exec_", edit)
-        window.edit_road_obstacles()
-        assert window.cur_result is None
         saved = window.pack_model_data()
-        assert saved["road_obstacles"][0]["length"] == pytest.approx(.18)
+        assert saved["road_obstacles"][0]["length"] == pytest.approx(.10)
         window.unpack_model_data({})
+        assert window.cur_result is None
         assert not window.road_obstacles
         window.unpack_model_data(saved)
-        assert window.collect_bundle().road.obstacles[0].length == pytest.approx(.18)
+        assert window.collect_bundle().road.obstacles[0].length == pytest.approx(.10)
     finally:
         window.close()
         app.processEvents()
@@ -812,13 +801,15 @@ def test_cad_import_keeps_polygon_when_editing_clearance_and_reopening(monkeypat
             return dialog.result()
 
         monkeypatch.setattr(CadObstacleImportDialog, "exec_", choose_layer)
-        monkeypatch.setattr(RoadObstacleDialog, "exec_", edit)
-        window.edit_road_obstacles()
-        first = window.road_obstacles[0]
+        dialog = RoadObstacleDialog([], window)
+        assert edit(dialog) == dialog.Accepted
+        first = dialog.obstacles[0]
         assert isinstance(first, PolygonObstacle) and len(first.vertices) == 6
         assert first.clearance == pytest.approx(.20)
         path = tmp_path / "CAD工况.model"
-        save_model(window.pack_model_data(), path)
+        saved = window.pack_model_data()
+        saved["road_obstacles"] = [obstacle.model_dump() for obstacle in dialog.obstacles]
+        save_model(saved, path)
         window.action_new()
         assert not window.road_obstacles
         window.unpack_model_data(load_model(path))
@@ -828,12 +819,11 @@ def test_cad_import_keeps_polygon_when_editing_clearance_and_reopening(monkeypat
         app.processEvents()
 
 
-def test_cad_road_import_limits_the_sweep_and_roundtrips(monkeypatch, tmp_path):
+def test_saved_cad_road_limits_the_sweep_and_roundtrips(monkeypatch, tmp_path):
     from docx import Document
     from PyQt5.QtCore import QUrl
     from app.model.project import save_model
     from app.rendering.report_assembler import assemble_and_save
-    from app.ui.cad_obstacle_dialog import CadObstacleImportDialog
     from app.ui.sweep_playback import SweepPlaybackDialog
 
     monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
@@ -844,22 +834,11 @@ def test_cad_road_import_limits_the_sweep_and_roundtrips(monkeypatch, tmp_path):
         window.action_example(baseline.name)
         window.run_calc()
         assert window.cur_result.pass_ok
-        dxf = EXAMPLE_ROOT / "docs" / "example-cad-road.dxf"
-        monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *_: (str(dxf), ""))
-
-        def adopt(dialog):
-            assert dialog.road_boundary
-            dialog.layer.setCurrentText("NARROW_ENTRY")
-            assert dialog.confirm.isEnabled() and len(dialog.obstacles) == 1
-            dialog.confirm.click()
-            return dialog.result()
-
-        monkeypatch.setattr(CadObstacleImportDialog, "exec_", adopt)
-        window.import_cad_boundary()
+        window.action_example(next(EXAMPLE_ROOT.glob("示例15_*.model")).name)
         assert window.cur_result is None
         path = tmp_path / "实测路面.model"
         save_model(window.pack_model_data(), path)
-        window.remove_cad_boundary()
+        window.action_new()
         assert window.cad_boundary is None
         window.unpack_model_data(load_model(path))
         window.run_calc()
@@ -1461,7 +1440,13 @@ def test_clearance_states_and_legacy_model(monkeypatch):
 
 
 def test_plot_style_switch_refreshes_the_png_and_persists(monkeypatch, tmp_path):
+    import ezdxf
+    from PIL import Image
+    from PyQt5.QtCore import QRect
+    from PyQt5.QtWidgets import QPushButton, QSplitter
+
     monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    monkeypatch.setattr(main_window, "_primary_screen_geometry", lambda: QRect(0, 0, 1366, 768))
     settings_path = str(tmp_path / "drawing.ini")
     monkeypatch.setattr(main_window, "QSettings", lambda *_: QSettings(settings_path, QSettings.IniFormat))
     old_settings = QSettings(settings_path, QSettings.IniFormat)
@@ -1469,10 +1454,17 @@ def test_plot_style_switch_refreshes_the_png_and_persists(monkeypatch, tmp_path)
     old_settings.sync()
     app = QApplication.instance() or QApplication([])
     window = main_window.MainWindow()
-    example = next(Path(__file__).resolve().parents[1].glob("示例1_*.model"))
+    example = next(EXAMPLE_ROOT.glob("示例2_*.model"))
     png_path = tmp_path / "selected-style.png"
     monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *args: (str(png_path), ""))
     try:
+        window.show()
+        app.processEvents()
+        left, _, right = window.findChild(QSplitter, "WorkspaceSplitter").sizes()
+        assert (left, right) == (430, 456)
+        assert not window.btn_save_img.isEnabled() and not window.btn_save_cad.isEnabled()
+        assert not any(button.text() in ("编辑路内障碍", "导入路面 DXF")
+                       for button in window.inputs_panel.findChildren(QPushButton))
         actions = {action.data(): action for action in window._style_actions.actions()}
         assert [action.text() for action in actions.values()] == [
             "原版详细标注图", "三维展示图", "扫掠回放图"
@@ -1481,19 +1473,30 @@ def test_plot_style_switch_refreshes_the_png_and_persists(monkeypatch, tmp_path)
         window.unpack_model_data(load_model(example))
         window.run_calc()
         result = window.cur_result
-        window.save_sweep_img()
+        window.action_export_png.trigger()
         original_png = png_path.read_bytes()
         actions["3d"].trigger()
         assert window.cur_result is result and actions["3d"].isChecked()
-        window.save_sweep_img()
+        window.btn_save_img.click()
         three_d_png = png_path.read_bytes()
         assert three_d_png != original_png
 
         actions["playback"].trigger()
         assert window.btn_preview.isEnabled() and window.btn_preview.text() == "打开回放"
-        assert window.btn_save_img.isHidden() and not window.btn_save_img.isEnabled()
-        window.save_sweep_img()
-        assert png_path.read_bytes() == three_d_png
+        assert not window.btn_save_img.isHidden() and window.btn_save_img.isEnabled()
+        window.btn_save_img.click()
+        assert png_path.read_bytes() != three_d_png
+        with Image.open(png_path) as image_file:
+            assert image_file.info["dpi"] == pytest.approx((300., 300.), abs=.01)
+        dxf_path = tmp_path / "selected-style.dxf"
+        monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *args: (str(dxf_path.with_suffix("")), ""))
+        monkeypatch.setattr(main_window.QMessageBox, "information", lambda *_: None)
+        assert window.btn_save_cad.isEnabled() and window.action_export_dxf.isEnabled()
+        window.btn_save_cad.click()
+        drawing = ezdxf.readfile(dxf_path)
+        assert drawing.units == ezdxf.units.M and not drawing.audit().errors
+        window.action_clear_result()
+        assert not window.btn_save_img.isEnabled() and not window.btn_save_cad.isEnabled()
         window._settings.sync()
 
         reopened = main_window.MainWindow()
