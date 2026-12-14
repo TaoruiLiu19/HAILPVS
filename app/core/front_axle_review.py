@@ -12,7 +12,7 @@ from .front_axle_bend import (
     FrontAxleBend, RadialOfftracking, measure_radial_gap, measure_radial_offtracking, simulate_front_axle_bend,
 )
 from .full_trailer import (
-    full_trailer_configuration, full_trailer_footprints, full_trailer_playback_frames, full_trailer_sweep_footprints,
+    full_trailer_configuration, full_trailer_footprint_frames, full_trailer_playback_frames, full_trailer_sweep_footprints,
 )
 from .full_trailer_front_bend import simulate_full_trailer_front_bend
 from .kinematics import TractorTrailerKinematics, build_trajectory_geoms
@@ -96,7 +96,7 @@ def build_full_trailer_front_review(title, parameters, radius, turn_deg, *, outs
     side = math.copysign(rear_offset, turn_deg)
     inside = [(frame[3] - side * math.sin(pose.trailer_heading),
                frame[4] + side * math.cos(pose.trailer_heading)) for frame, pose in zip(bend.frames, poses)]
-    parts = [full_trailer_footprints(geometry, dimensions, pose) for pose in poses]
+    parts = full_trailer_footprint_frames(geometry, dimensions, poses)
     steering = [math.degrees(math.atan(geometry.towing_wheelbase * k)) for k in reference.curvatures]
     turntable = [pose.front_steering_deg for pose in poses]
     return FrontAxleReview(

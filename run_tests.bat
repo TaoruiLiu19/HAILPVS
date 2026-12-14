@@ -5,14 +5,14 @@ cd /d "%~dp0"
 
 echo ============================================
 echo  HAILPVS 回归测试（按文件分批运行）
-echo  本机说明：全套 217 用例单进程运行会在第 52 个附近被系统强杀
-echo  （EXIT=127，非测试失败）；逐文件独立进程运行全部通过。
+echo  每个测试文件使用独立进程，界面测试使用 Qt 离屏模式。
 echo ============================================
 echo.
 
 set PY=E:\python\Python312\python.exe
 if not exist "%PY%" set PY=python
 
+set QT_QPA_PLATFORM=offscreen
 set FAILED=0
 for %%f in (tests\test_*.py) do (
     echo ---- %%f ----

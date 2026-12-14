@@ -8,10 +8,35 @@ import json
 from pydantic import TypeAdapter
 
 from app.core.datamodel import RoadObstacleList
-from config import MODEL_SUFFIX
+from config import FULL_TRAILER_TYPE, MODEL_SUFFIX, TRAILER_TYPES
 
 
 OBSTACLE_ADAPTER = TypeAdapter(RoadObstacleList)
+_BOOL = TypeAdapter(bool)
+
+
+def vehicle_selection(data):
+    """读入独立选项，同时兼容旧的三种车型。旧液压车按原有牵引杆图形恢复。"""
+    legacy = data.get("trailer_type", TRAILER_TYPES[0])
+    if legacy not in TRAILER_TYPES:
+        raise ValueError(f"无法识别挂车类型 {legacy}，请核对模型。")
+    platform = data.get("platform_type", "液压" if "液压" in legacy else "机械")
+    mode = data.get("coupling_mode")
+    if mode is None:
+        if platform == "液压":
+            mode = {"鹅颈": "半挂", "连接杆": "全挂"}.get(data.get("coupling_type", "连接杆"))
+        else:
+            mode = "全挂" if legacy == FULL_TRAILER_TYPE else "半挂"
+    if mode not in ("半挂", "全挂") or platform not in ("机械", "液压"):
+        raise ValueError("无法识别牵引方式或车板类型，请核对模型。")
+    return mode, platform
+
+
+def road_selection(data):
+    median = data.get("median_type", "未确认")
+    if median not in ("物理隔离", "划线", "未确认"):
+        raise ValueError("无法识别对向分隔方式，请核对模型。")
+    return median, _BOOL.validate_python(data.get("has_curve_widening", False))
 
 
 def load_model(path):

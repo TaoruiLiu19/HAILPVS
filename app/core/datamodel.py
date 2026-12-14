@@ -54,15 +54,24 @@ class TrailerParams(BaseModel):
         45.0, gt=0, le=89,
         description="液压轴线每轴最大转向角(°,D2 θ 来源,默认45=第六章典型值;"
                     "D6 工程上限须<90°,不承诺原地回转)")
-    coupling_type: str = Field(
-        "鹅颈",
-        description='连接方式:仅绘图定位,取值 "鹅颈"|"连接杆";不参与任何判定(D8)')
+    coupling_type: Literal["鹅颈", "连接杆"] = Field(
+        "连接杆", description="液压板车的示意连接形式。平面扫掠只计算板车和货物。")
     coupling_length: float = Field(
         0.0, ge=0,
         description="连接部分长度(m):挂车车板前边沿→牵引车后边沿距离;仅绘图,不参与计算(D8)")
     power_unit_length: float = Field(
         0.0, ge=0,
         description="动力机组长度 C(m),B.1.2-5 横项 +C;界面未给时默认 0(退化为无 C)")
+
+    @property
+    def platform_type(self) -> str:
+        return "液压" if "液压" in self.trailer_type else "机械"
+
+    @property
+    def coupling_mode(self) -> str:
+        if self.platform_type == "液压":
+            return "半挂" if self.coupling_type == "鹅颈" else "全挂"
+        return "全挂" if self.trailer_type == FULL_TRAILER_TYPE else "半挂"
 
     @model_validator(mode="after")
     def _check_kingpin_setback(self):
@@ -105,7 +114,8 @@ class TractorParams(BaseModel):
     axle_count: int | None = Field(None, ge=2, le=12, description="车头轴数，含前转向轴")
     wheel_columns: int = Field(1, ge=1, le=8, description="车头每侧沿车长排列的轮胎纵列数")
     track_width: float | None = Field(None, gt=0, allow_inf_nan=False, description="牵引车前轮轮距(m)")
-    height: float = Field(0.0, ge=0)
+    height: float = Field(0.0, ge=0, allow_inf_nan=False, description="车头实际总高(m)，0 表示未核实")
+    drawing_height: float = Field(0.0, ge=0, allow_inf_nan=False, description="缺少实高时仅用于三维示意")
     fifth_wheel_pos: float = Field(0.0, description="鞍座/牵引销→后轴距离(m),负数在前悬外")
     drawbar_length: float = Field(0.0, ge=0, description="牵引杆长度(m)，全挂车用")
 
@@ -212,11 +222,13 @@ class RoadParams(BaseModel):
     superelevation: float | None = Field(
         None, gt=-1, lt=1, description="弯道超高率，向弯内倾斜为正；例如 0.02 表示 2%")
     # 4.2.2 / 4.3.1 横向空间宽度相关（替代“lane − 2σ”的错误口径）
-    hard_shoulder_w: float = Field(0.0, ge=0, description="硬路肩宽度(m)")
-    left_edgeline_w: float = Field(0.0, ge=0, description="左侧路缘带宽度(m)")
-    median_type: str = Field("划线", description="对向分隔方式：物理隔离/划线，4.2.2")
+    hard_shoulder_w: float = Field(0.0, ge=0, allow_inf_nan=False, description="硬路肩宽度(m)")
+    left_edgeline_w: float = Field(0.0, ge=0, allow_inf_nan=False, description="左侧路缘带宽度(m)")
+    median_type: Literal["未确认", "物理隔离", "划线"] = "未确认"
+    opposing_lane_w: float | None = Field(
+        None, ge=0, allow_inf_nan=False, description="划线分隔时可借用的对向车道宽度，旧模型留空按本车道宽度")
     has_curve_widening: bool = Field(False, description="是否有圆曲线加宽")
-    curve_widening_w: float = Field(0.0, ge=0, description="圆曲线加宽值(m)，4.3.1第2款")
+    curve_widening_w: float = Field(0.0, ge=0, allow_inf_nan=False, description="圆曲线加宽值(m)，4.3.1第2款")
     # 垂直净空分场景（6.4.1 上跨桥 / 9.2.1 隧道 / 6.3.2 匝道 / 普通跨线构造物）
     clearance_structure_type: str = Field(
         "跨线构造物", description="上跨桥/隧道/匝道/跨线构造物，决定净空阈值")
@@ -261,6 +273,11 @@ class InputBundle(BaseModel):
     combined_cg_height: float | None = Field(
         None, gt=0, allow_inf_nan=False, description="车货总体重心离地高度(m)")
     load_factor: float = Field(1.0, gt=0, description="横向载荷系数(离心)，默认1.0")
+
+    @property
+    def total_height(self) -> float:
+        """最高已知点。缺少车头实高时，顶部校核另标记为待核实。"""
+        return max(self.trailer.deck_height + self.cargo.height, self.tractor.height)
 
     @model_validator(mode="after")
     def _cargo_fits(self):

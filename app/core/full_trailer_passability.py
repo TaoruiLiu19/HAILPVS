@@ -1,6 +1,8 @@
 """Bend inspection for the turntable full trailer, using the common road geometry."""
 
 import math
+import os
+from concurrent.futures import ThreadPoolExecutor
 from itertools import chain
 
 import numpy as np
@@ -64,14 +66,15 @@ def _turn_candidates(bundle, geometry, is_arc, sigma):
 
 
 def _evaluate(bundle, geometry, dimensions, road, center, radius, turn_deg, departure, extension=0.0,
-              cad_geometry=None):
+              cad_geometry=None, *, map_components=map):
     local_road = translate(road, -center[0], -center[1])
     step = shared._SWEEP_STEP
     measure = RoadIntrusion(local_road)
     for attempt in range(3):
         sweep = sweep_full_trailer_bend(geometry, dimensions, local_road, radius, turn_deg,
                                        approach=shared._STRAIGHT + extension,
-                                       departure=departure + extension, max_step=step)
+                                       departure=departure + extension, max_step=step,
+                                       map_components=map_components)
         parts = ("towing", "drawbar", "deck")
         vehicle = unary_union([sweep.outside[name] for name in parts])
         cargo = sweep.outside["cargo"]
@@ -115,6 +118,16 @@ def _check_cad_sweep(cad_geometry, sweep, center, *, vehicle=None):
 
 def run_full_trailer_scene(bundle, *, with_playback_clearance=True):
     """Select a feasible forward line, evaluate the four component envelopes and build a result."""
+    workers = min(4, os.cpu_count() or 1)
+    if workers == 1:
+        return _run_full_trailer_scene(bundle, with_playback_clearance)
+    # GEOS releases the GIL during these independent hull and union operations.
+    # Reuse the workers for all radius trials and refinements in this inspection.
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        return _run_full_trailer_scene(bundle, with_playback_clearance, map_components=pool.map)
+
+
+def _run_full_trailer_scene(bundle, with_playback_clearance, *, map_components=map):
     geometry, dimensions = full_trailer_configuration(bundle.cargo, bundle.trailer, bundle.tractor, bundle.full_trailer)
     road_input = bundle.road
     is_arc = road_input.road_type == "圆弧弯道"
@@ -167,7 +180,7 @@ def run_full_trailer_scene(bundle, *, with_playback_clearance=True):
         extension = ((candidates[0] - radius) * math.tan(math.radians(turn_deg) / 2)
                      if not is_arc and (search or cad_geometry is not None) else 0.0)
         trial = _evaluate(bundle, geometry, dimensions, road, center, radius, turn_deg, departure, extension,
-                          cad_geometry=cad_geometry)
+                          cad_geometry=cad_geometry, map_components=map_components)
         refined += int(radius not in coarse)
         sweep, vehicle, cargo, _, split_ok, outer, inner, channel, valid, _, _, cad_check = trial
         swept_width = outer - inner
@@ -256,6 +269,7 @@ def run_full_trailer_scene(bundle, *, with_playback_clearance=True):
     }
     if is_arc:
         metrics.update(
+            geometry_swept_w=outer-inner, W_needed=outer-inner+sigma,
             W_swept=outer-inner+sigma, W=channel, turn_channel_w=channel,
             trajectory_offset=radius-centerline, clearance_inner=inner-(arc.outer_radius-arc.lane_width),
             clearance_outer=arc.outer_radius-outer, turn_channel_ok=width_checks[0],

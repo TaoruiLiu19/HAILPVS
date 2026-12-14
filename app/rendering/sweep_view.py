@@ -21,13 +21,15 @@ from mpl_toolkits.axes_grid1.anchored_artists import AnchoredSizeBar
 
 from config import PLOT_DPI
 from ..core.mechanical_wheels import mechanical_axles
-from ..core.passability import SweepScenarioResult, _intrusion_text
+from ..core.passability import SweepScenarioResult
 from .plot_geometry import (
     display_tractor, hydraulic_axle_plan_geometry, mechanical_trailer_plan_geometry, polygon_patches,
     semitrailer_kingpin, spaced_vehicle_frames, towing_size_label, turn_selection_label,
     vehicle_footprint, wheel_direction_segment,
 )
+from .summary import HYDRAULIC_SCOPE, arc_sweep_warning, cad_summary, clearance_color, clearance_summary, depth_value
 from .sweep_3d import build_3d_figure
+from .verdict_style import verdict_color
 
 # —— CAD 风格配色：白底 / 黑主结构 / 蓝构件与构造线 / 红关键点 ——
 ROAD_COLOR = "#111111"        # 道路边界：黑色粗实线
@@ -548,8 +550,10 @@ def _build_classic(res: SweepScenarioResult, figsize):
                             f"交角 {turn_deg:.0f}°", start_deg=90.0)
 
     # Layer 5: 检验结论 + 图例（左下角）
-    vc = "#80551b" if res.pending else "#2f855a" if res.pass_ok else "#c53030"
+    vc = verdict_color(res.verdict)
     info_lines = [f"检验结论：{res.verdict}" + (f"（{direction}）" if direction else "")]
+    if res.hydraulic:
+        info_lines.append(f"液压{metrics.get('coupling_mode', '')} · {HYDRAULIC_SCOPE}")
     if scene == "arc":
         info_lines.append(f"判定依据：{metrics.get('method', '验算法')}")
         if metrics.get("lookup") == "pass":
@@ -576,13 +580,16 @@ def _build_classic(res: SweepScenarioResult, figsize):
         if metrics.get("split_error"):
             info_lines.append("扫掠越界校核未完成")
         else:
+            prefix = "参数路面" if res.cad_road is not None else ""
             for label, key in (("车辆", "vehicle"), ("货物", "cargo")):
-                info_lines.append(f"{label}越界 {metrics[f'{key}_outside']:.3f} m²，"
-                                  f"最大侵入 {_intrusion_text(metrics[f'{key}_depth'])}")
-    if metrics.get("vert_clearance_ok") is False:
-        info_lines.append("垂直净空不足")
-    elif metrics.get("vertical_clearance_status") == "待核实":
-        info_lines.append("顶部净空待核实")
+                info_lines.append(f"{prefix}{label}越界 {metrics[f'{key}_outside']:.3f} m²，"
+                                  f"最大侵入 {depth_value(metrics[f'{key}_depth'])}")
+    if res.cad_road is not None:
+        info_lines.append(cad_summary(res))
+    if warning := arc_sweep_warning(res):
+        info_lines.append(warning)
+    if clearance_color(res):
+        info_lines.append(clearance_summary(res))
     if metrics.get("ok") is False:
         info_lines.append("横向稳定性不满足")
     info = "\n".join(info_lines)
@@ -590,7 +597,8 @@ def _build_classic(res: SweepScenarioResult, figsize):
     y = 0.97 if scene == "arc" else 0.03
     ax.text(x, y, info, transform=ax.transAxes, verticalalignment="top" if scene == "arc" else "bottom",
             horizontalalignment="right" if direction == "右转" else "left",
-            multialignment="left", fontsize=10.0, family="Microsoft YaHei",
+            multialignment="left", fontsize=9 if scene == "arc" and len(info_lines) >= 5 else 10,
+            family="Microsoft YaHei",
             fontweight="bold", color=vc, linespacing=1.35,
             bbox=dict(facecolor="white", alpha=0.9, edgecolor=vc, linewidth=1.0,
                       boxstyle="round,pad=0.4"))
@@ -628,7 +636,8 @@ def _build_classic(res: SweepScenarioResult, figsize):
                               label="全挂牵引杆 / 铰接点"))
     elif res.hydraulic and any(len(f) > 5 and f[5] for f in frames):
         handles.append(Line2D([0], [0], color=VEHICLE_COLOR, lw=1.3,
-                              label="液压车牵引车 / 牵引杆（示意）"))
+                              label=("车头 / 鹅颈（示意）" if metrics.get("coupling_mode") == "半挂"
+                                     else "液压车牵引车 / 牵引杆（示意）")))
         handles.append(Line2D([0], [0], color="#4b6074", lw=1.1,
                               label="液压车轴线/转向轮（δ 朝瞬心）"))
         handles.append(Line2D([0], [0], color=AXLE_COLOR, lw=0.9, ls=(0, (7, 3)),
@@ -725,6 +734,9 @@ def _draw_tractor(ax, towing, color):
         _draw_polygons(ax, rail, fc="#b6c3ce", ec=color, lw=.6, zorder=8)
     _draw_polygons(ax, towing["rear_crossmember"], fc="#b6c3ce", ec=color, lw=.6, zorder=8)
     _draw_polygons(ax, towing["ballast"], fc="#d8e2ea", ec=color, lw=.7, zorder=8)
+    if "gooseneck" in towing:
+        _draw_polygons(ax, towing["gooseneck"], fc="#dfbe80", ec="#94651d", lw=.8, zorder=9)
+        ax.plot(*towing["kingpin"], "o", color="#94651d", ms=3, zorder=10)
     _draw_polygons(ax, towing["roof"], fc="#e6eef5", ec=color, lw=.45, zorder=10)
     _draw_polygons(ax, towing["bumper"], fc="#b6c3ce", ec=color, lw=.5, zorder=10)
     _draw_polygons(ax, towing["cab"], fc="#f8fbff", ec=color, lw=1.05, zorder=9)
@@ -798,8 +810,8 @@ def _draw_travel_direction(ax, res):
         arrow.arrow_patch.set_clip_path(ax.patch)
 
 
-def _playback_note(fig, label, color):
-    fig.text(.945, .30, label, ha="right", va="center",
+def _playback_note(fig, label, color, y=.30):
+    fig.text(.945, y, label, ha="right", va="center",
              color=color, fontsize=13, family=_OV_FONT)
 
 
@@ -858,7 +870,8 @@ def _overview_road_invasion(fig, ax, res):
                 ms=6, mew=1.5, zorder=11)
         suffix = "" if failed else "（容差内）"
         marker = "◇" if failed else "○"
-        _playback_note(fig, f"{marker} {label}最大侵入 {_intrusion_text(depth)}{suffix}", color)
+        source = "参数路面" if res.cad_road is not None else ""
+        _playback_note(fig, f"{marker} {source}{label}最大侵入 {depth_value(depth)}{suffix}", color)
     return handles
 
 
@@ -880,21 +893,24 @@ def _overview_footer(fig, res):
             "entry_net_w", "exit_net_w")
         detail_label, detail_value = "最小可用净宽", f"{min(m[key] for key in keys):.3f} m"
     gap = m["vertical_clearance_gap"]
+    color = clearance_color(res, _OV_INK)
+    if m.get("pending_reason"):
+        fig.text(.055, .005, m["pending_reason"], va="bottom", color=color, fontsize=9.5, family=_OV_FONT)
     for x, label, value in ((0.055, width_label, width_value),
                             (0.34, detail_label, detail_value)):
         fig.text(x, 0.133, label, va="top", color=_OV_MUTED, fontsize=11, family=_OV_FONT)
-        fig.text(x, 0.087, value, va="top", color=_OV_INK, fontsize=16, family=_OV_FONT, weight="bold")
+        fig.text(x, 0.087, value, va="top", color=_OV_INK, fontsize=14 if m.get("pending_reason") else 16,
+                 family=_OV_FONT, weight="bold")
     if gap is None:
         fig.text(0.68, 0.133, "顶部净空", va="top", color=_OV_MUTED, fontsize=11, family=_OV_FONT)
-        fig.text(0.68, 0.087, m["vertical_clearance_status"], va="top", color=_OV_INK,
+        fig.text(0.68, 0.087, m["vertical_clearance_status"], va="top", color=color,
                  fontsize=16, family=_OV_FONT, weight="bold")
     else:
         total = m["total_height"]
-        section = fig.add_axes((0.68, 0.048, 0.06, 0.078), xlim=(0, 1), ylim=(0, 1))
+        section = fig.add_axes((0.60, 0.048, 0.06, 0.078), xlim=(0, 1), ylim=(0, 1))
         section.axis("off")
         section.fill_between((0.17, 0.83), 0.09, 0.60, fc=_OV_SWEPT, ec=_OV_SWEEP_EDGE)
         section.plot((0.02, 0.98), (0.07, 0.07), color=_OV_BORDER, lw=1.4)
-        color = _OV_INK if m["vert_clearance_ok"] else OVERRUN_COLOR
         roof = 0.90 if gap > 0 else 0.60 if gap == 0 else 0.47
         section.plot((0.02, 0.98), (roof, roof), color=_OV_BORDER, lw=1.4, zorder=4)
         if gap < 0:
@@ -903,11 +919,14 @@ def _overview_footer(fig, res):
         elif gap > 0:
             section.annotate("", (0.50, roof), (0.50, 0.61),
                              arrowprops=dict(arrowstyle="<->", color=color, shrinkA=0, shrinkB=0))
-        fig.text(0.755, 0.113, "顶部间隙（剖面示意）", color=_OV_MUTED, fontsize=12, family=_OV_FONT)
-        fig.text(0.755, 0.080, f"{gap:.3f} m", color=color, fontsize=18,
+        gap_name = "顶部间隙" if m.get("tractor_height") else "货顶间隙"
+        fig.text(0.68, 0.14, f"{gap_name} · {m['vertical_clearance_status']}",
+                 color=color, va="top", fontsize=10, family=_OV_FONT)
+        fig.text(0.68, 0.10, f"{gap:.3f} m", va="top", color=color, fontsize=14,
                  family=_OV_FONT, weight="bold")
-        fig.text(0.755, 0.052, f"净空 {total + gap:.2f} m / 总高 {total:.2f} m",
-                 color=_OV_MUTED, fontsize=11, family=_OV_FONT)
+        height_name = "总高" if m.get("tractor_height") else "货顶"
+        fig.text(0.68, 0.047, f"净空 {total + gap:.3f} m / {height_name} {total:.3f} m",
+                 color=_OV_MUTED, va="top", fontsize=9.5, family=_OV_FONT)
 
 
 def update_playback_scale(ax, previous=None):
@@ -932,15 +951,15 @@ def update_playback_scale(ax, previous=None):
 def build_playback_figure(res, figsize=(12, 9), *, include_scale=True):
     """绘制静态道路和全程扫掠底图，供回放叠加当前姿态。"""
     fig = Figure(figsize=figsize, facecolor="white")
-    ax = fig.add_axes((0.05, 0.35, 0.90, 0.482))
+    ax = fig.add_axes((0.05, 0.35, 0.90, 0.435 if res.hydraulic else 0.482))
     ax.set_aspect("equal", "box")
     ax.set_axis_off()
     m = res.metrics
     scenario = "圆弧弯道" if res.scene == "arc" else f"直角弯道 · {m['turn_direction']}"
-    scope = "液压轴线板车" if res.hydraulic else (
+    scope = f"液压轴线板车 · {m.get('coupling_mode', '全挂')} · {HYDRAULIC_SCOPE}" if res.hydraulic else (
         "机械全挂 · 圆点标出尾钩与前转盘" if res.full_trailer else "机械半挂 · 圆点标出牵引销")
     if "drawbar_length" in m:
-        scope += f" · {towing_size_label(m)}"
+        scope += ("\n" if res.hydraulic else " · ") + towing_size_label(m)
     if m.get("kingpin_setback"):
         scope += f" · 退距 {m['kingpin_setback']:+.3f} m"
     fig.text(0.055, 0.966, f"{scenario}  /  扫掠回放", color=_OV_INK,
@@ -948,8 +967,9 @@ def build_playback_figure(res, figsize=(12, 9), *, include_scale=True):
     selection = turn_selection_label(m, res.scene)
     if selection:
         scope += f" · {selection}"
-    fig.text(0.055, 0.881, scope, color=_OV_MUTED, family=_OV_FONT, fontsize=12, va="top")
-    badge_color = "#80551b" if res.pending else "#23664d" if res.pass_ok else OVERRUN_COLOR
+    fig.text(0.055, 0.881, scope, color=_OV_MUTED, family=_OV_FONT,
+             fontsize=10.5 if res.hydraulic else 12, va="top")
+    badge_color = verdict_color(res.verdict)
     fig.text(0.942, 0.945, res.verdict, color=badge_color, family=_OV_FONT, fontsize=16,
              weight="bold", ha="right", va="top",
              bbox=dict(boxstyle="round,pad=.43", fc="#f3f6fa", ec="none"))
@@ -1006,11 +1026,17 @@ def build_playback_figure(res, figsize=(12, 9), *, include_scale=True):
     if res.cad_road is not None:
         _draw_cad_road(ax, res.cad_road)
         handles.append(Line2D([0], [0], color="#21697b", ls="--", label="DXF 路面"))
+        other_note = m.get("split_error") or res.scene == "arc" or road_invasion(res) is not None
+        _playback_note(fig, cad_summary(res), _OV_INK if res.cad_road.ok else OVERRUN_COLOR,
+                       y=.338 if other_note else .30)
     if include_scale:
         update_playback_scale(ax)
+    # 窗口缩至 640 × 400 时，图例仍需在比例尺和底部指标之间放下两行。
+    columns = max(4, math.ceil(len(handles) / 2))
     fig.legend(handles=handles, loc="upper left", bbox_to_anchor=(.055, .254),
-               ncol=4, frameon=False, prop=dict(family=_OV_FONT, size=11),
-               borderaxespad=0, borderpad=0, labelspacing=.35, columnspacing=1.3)
+               ncol=columns, frameon=False, prop={"family": _OV_FONT, "size": 40 / columns},
+               handlelength=1.5, handletextpad=.5, borderaxespad=0, borderpad=0,
+               labelspacing=.35, columnspacing=.85)
     fig.add_artist(Line2D([.055, .945], [.147, .147], transform=fig.transFigure,
                           color="#d5e0ed", lw=1.0))
     _overview_footer(fig, res)

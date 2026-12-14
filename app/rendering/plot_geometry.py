@@ -38,7 +38,9 @@ def vehicle_footprint(frame, metrics=None):
     if len(frame) > 6 and frame[6] is not None:
         parts.append(frame[6])
         towing = frame[5].get("towing")
-        if towing:
+        if towing and "gooseneck" in towing:
+            parts.append(towing["gooseneck"])
+        elif towing:
             parts.append(LineString(towing["drawbar"]))
             if "fork" in towing:
                 left, right, tip = towing["fork"]
@@ -256,7 +258,8 @@ def wheel_center_tracks(result, indices):
 
 def towing_size_label(metrics):
     """Format the lengths used in the hydraulic vehicle drawing."""
-    return f"车头总长 {metrics['tractor_length']:.2f} m · 连接杆 {metrics['drawbar_length']:.2f} m"
+    connector = "鹅颈" if metrics.get("coupling_mode") == "半挂" else "连接杆"
+    return f"车头总长 {metrics['tractor_length']:.2f} m · {connector} {metrics['drawbar_length']:.2f} m"
 
 
 def turn_selection_label(metrics, scene):

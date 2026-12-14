@@ -610,6 +610,12 @@ def test_full_trailer_result_replays_peak_and_exports_component_checks(monkeypat
     app = QApplication.instance() or QApplication([])
     window = main_window.MainWindow()
     try:
+        window.action_example(next(path.name for path in EXAMPLE_ROOT.glob("示例8_*.model")))
+        window.run_calc()
+        assert window.cur_result.full_trailer and window.cur_result.pass_ok
+        assert window.process_sections.currentText() == "宽度与横向净空"
+        assert window._orig_pixmap is not None
+
         filename = next(path.name for path in EXAMPLE_ROOT.glob("示例9_*.model"))
         window.action_example(filename)
         window.run_calc()
@@ -728,9 +734,9 @@ def test_hydraulic_bends_select_clear_candidates(monkeypatch, number, x, y, radi
         measured_paths = []
         measure = passability._measure_playback_clearance
 
-        def record(frames, road):
+        def record(frames, road, **kwargs):
             measured_paths.append(frames)
-            return measure(frames, road)
+            return measure(frames, road, **kwargs)
 
         monkeypatch.setattr(passability, "_measure_playback_clearance", record)
         selected = run_scene(bundle)
@@ -1350,6 +1356,7 @@ def test_saved_and_custom_drawing_dimensions_are_used_and_persisted(monkeypatch)
         assert window.edits["tr_drawbar_length"].text() == "2.2"
         assert window.edits["tr_length"].isHidden() and window.edits["tr_drawbar_length"].isHidden()
         window.cmb_trailer_type.setCurrentText("液压轴线挂车")
+        window.cmb_coupling_mode.setCurrentText("全挂")  # 本用例核对牵引杆出图
         window.edits["tr_length"].setText("6.6")
         window.edits["tr_drawbar_length"].setText("0")
         with pytest.raises(ValueError, match="连接杆长度"):

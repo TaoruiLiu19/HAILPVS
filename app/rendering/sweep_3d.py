@@ -14,6 +14,8 @@ from .plot_geometry import (
     hydraulic_tire_layout, hydraulic_tire_radius, hydraulic_wheel_banks,
     polygon_patches, spaced_vehicle_frames, towing_size_label, turn_selection_label, vehicle_footprint, wheel_direction_segment,
 )
+from .summary import HYDRAULIC_SCOPE, arc_sweep_warning, cad_summary, clearance_color, clearance_summary
+from .verdict_style import verdict_color
 
 OBLIQUE_VIEW = (36, -62)
 TOP_VIEW = (90, -90)
@@ -69,10 +71,14 @@ def _steering_lines(info):
             yield [(wheel_x - dx, wheel_y - dy, 0), (wheel_x + dx, wheel_y + dy, 0)]
 
 
+def _tractor_z(metrics):
+    return metrics.get("tractor_drawing_height") or metrics.get("tractor_height") or 3.0
+
+
 def _draw_vehicles(ax, res, frames):
     deck_z = res.metrics["deck_height"]
     cargo_top = res.metrics.get("cargo_top", res.metrics["total_height"])
-    tractor_z = res.metrics["tractor_height"] or 3.0
+    tractor_z = _tractor_z(res.metrics)
     # 将所有三维面交给同一个 collection，旋转时按观察方向排序。
     faces, fills, edges, steering = [], [], [], []
     for frame in frames:
@@ -119,12 +125,18 @@ def _draw_vehicles(ax, res, frames):
             first, second, tip = towing["fork"]
             ax.plot(*zip(first, tip, second), zs=deck_z * .5, color=_INK, lw=1.2)
         chassis_top = tractor_z * .38
+        if "gooseneck" in towing:
+            neck_z = max(deck_z, chassis_top + tractor_z * .14)
+            neck = _prism_faces(towing["gooseneck"], neck_z, neck_z + .1)
+            faces.extend(neck)
+            fills.extend(["#dfbe80"] * len(neck))
+            edges.extend(["#94651d"] * len(neck))
         details = [(part, chassis_top * .6, chassis_top, _INK)
                    for part in (*towing["rails"], towing["rear_crossmember"], towing["bumper"])]
-        details.extend(((towing["cab"], chassis_top, tractor_z, "#e2ebf3"),
+        details.extend(((towing["cab"], chassis_top, tractor_z - .015, "#e2ebf3"),
                         (towing["ballast"], chassis_top, chassis_top + tractor_z * .14, "#7291a9"),
-                        (towing["windshield"], tractor_z + .005, tractor_z + .015, "#7b9dbb"),
-                        (towing["roof"], tractor_z + .004, tractor_z + .012, "#f6f9fc")))
+                        (towing["windshield"], tractor_z - .010, tractor_z, "#7b9dbb"),
+                        (towing["roof"], tractor_z - .011, tractor_z - .003, "#f6f9fc")))
         for part, low, high, color in details:
             surface = _prism_faces(part, low, high)
             faces.extend(surface)
@@ -205,7 +217,7 @@ def _set_view_limits(ax, res, frames):
     y0 = min(b[1] for b in bounds)
     x1 = max(b[2] for b in bounds)
     y1 = max(b[3] for b in bounds)
-    display_tractor_height = res.metrics["tractor_height"] or 3.0
+    display_tractor_height = _tractor_z(res.metrics)
     z1 = max(res.metrics["total_height"], display_tractor_height) * 1.35
     pad = 0.04 * max(x1 - x0, y1 - y0)
     xlim = (x0 - pad, x1 + pad)
@@ -220,7 +232,7 @@ def _set_view_limits(ax, res, frames):
 def build_3d_figure(res, figsize=(12, 10)):
     """同一三维图供 Qt 交互窗口、主窗口预览和报告出图使用。"""
     fig = Figure(figsize=figsize, facecolor="white")
-    ax = fig.add_axes((.04, .152, .92, .742), projection="3d", proj_type="ortho",
+    ax = fig.add_axes((.04, .17, .92, .685), projection="3d", proj_type="ortho",
                       computed_zorder=False)
     ax.view_init(*OBLIQUE_VIEW)
     extras = _draw_ground(ax, res)
@@ -232,25 +244,28 @@ def build_3d_figure(res, figsize=(12, 10)):
         axis.set_major_locator(MaxNLocator(nbins=4))
         axis.pane.set_facecolor("#f5f7fa")
         axis.pane.set_edgecolor("#e2e8ef")
-    ax.zaxis.set_major_locator(MaxNLocator(nbins=3))
+    ax.set_zticks([0, max(res.metrics["total_height"], _tractor_z(res.metrics))])
     ax.set(xlabel="X (m)", ylabel="Y (m)", zlabel="Z (m)")
     ax.tick_params(colors=_MUTED, labelsize=10, pad=1)
 
     m = res.metrics
     corner = "圆弧弯道" if res.scene == "arc" else f"直角弯道 · {m['turn_direction']}"
-    vehicle_type = "液压轴线板车全轮转向" if res.hydraulic else (
+    vehicle_type = f"液压轴线板车 · {m.get('coupling_mode', '全挂')} · {HYDRAULIC_SCOPE}" if res.hydraulic else (
         "机械全挂车 · 牵引杆与前转盘" if res.full_trailer else "机械半挂车 · 牵引销铰接")
-    selection = turn_selection_label(m, res.scene)
-    if selection:
-        vehicle_type += f" · {selection}"
-    fig.text(.055, .953, f"{corner} / 三维扫掠", ha="left", va="top",
-             family=_FONT, color=_INK, weight="bold", fontsize=23)
+    fig.text(.055, .966, f"{corner} / 三维扫掠", ha="left", va="top",
+             family=_FONT, color=_INK, weight="bold", fontsize=20)
     detail = towing_size_label(m) if "drawbar_length" in m else "平面扫掠投影与车货外廓"
     if not res.hydraulic and m.get("tractor_front_track") is None:
         detail += " · 前轮距按车宽示意"
-    fig.text(.055, .900, f"{vehicle_type}  ·  {detail}", ha="left", va="top",
-             family=_FONT, color=_MUTED, fontsize=13)
-    status_color = "#80551b" if res.pending else "#23664d" if res.pass_ok else _EXCESS
+    selection = turn_selection_label(m, res.scene)
+    if selection:
+        if res.hydraulic:
+            detail += f" · {selection}"
+        else:
+            vehicle_type += f" · {selection}"
+    fig.text(.055, .881, f"{vehicle_type}\n{detail}", ha="left", va="top",
+             family=_FONT, color=_MUTED, fontsize=11)
+    status_color = verdict_color(res.verdict)
     fig.text(.945, .944, res.verdict, ha="right", va="top", family=_FONT,
              color=status_color, weight="bold", fontsize=15)
 
@@ -269,13 +284,23 @@ def build_3d_figure(res, figsize=(12, 10)):
     handles.append(Line2D([0], [0], color=_AXLE, lw=1.4, label=axle_label))
     tractor_label = "牵引车（示意）" if res.hydraulic or not m["tractor_height"] else "牵引车"
     handles.append(Patch(fc="#e2ebf3", ec=_INK, label=tractor_label))
-    fig.legend(handles=handles + extras, loc="lower left", bbox_to_anchor=(.049, .104),
-               ncol=5, frameon=False, prop=dict(family=_FONT, size=11.5))
+    handles.extend(extras)
+    columns = max(4, math.ceil(len(handles) / 2))
+    fig.legend(handles=handles, loc="lower left", bbox_to_anchor=(.049, .104),
+               ncol=columns, frameon=False, prop={"family": _FONT, "size": 40 / columns},
+               handlelength=1.5, handletextpad=.5, columnspacing=.85)
 
-    gap = m["vertical_clearance_gap"]
-    height = f"车板 {m['deck_height']:.2f} m    车货总高 {m['total_height']:.2f} m"
-    clearance = f"顶部间隙 {gap:.3f} m" if gap is not None else f"顶部净空 {m['vertical_clearance_status']}"
-    fig.text(.055, .075, height, family=_FONT, fontsize=13, color=_INK)
-    fig.text(.945, .075, clearance, ha="right", family=_FONT, fontsize=13,
-             color=_EXCESS if m["vert_clearance_ok"] is False else _INK)
+    height_name = "车货总高" if m["tractor_height"] else "已知货顶高"
+    height = f"车板 {m['deck_height']:.2f} m    {height_name} {m['total_height']:.2f} m"
+    fig.text(.055, .075, height, family=_FONT, fontsize=11, color=_INK)
+    fig.text(.945, .075, clearance_summary(res, include_reason=False), ha="right", family=_FONT, fontsize=11,
+             color=clearance_color(res, _INK))
+    if m.get("pending_reason"):
+        fig.text(.945, .022, m["pending_reason"], ha="right", family=_FONT, fontsize=10,
+                 color=clearance_color(res))
+    if res.cad_road is not None:
+        fig.text(.055, .022, cad_summary(res), family=_FONT, fontsize=10,
+                 color=_INK if res.cad_road.ok else _EXCESS)
+    elif warning := arc_sweep_warning(res):
+        fig.text(.055, .022, warning, family=_FONT, fontsize=10, color=_EXCESS)
     return fig, ax
