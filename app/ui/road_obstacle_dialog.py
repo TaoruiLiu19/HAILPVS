@@ -2,7 +2,7 @@
 
 from html import escape
 
-from pydantic import TypeAdapter, ValidationError
+from pydantic import ValidationError
 from PyQt5.QtCore import Qt
 from PyQt5.QtWidgets import (
     QDialog, QDialogButtonBox, QFileDialog, QHBoxLayout, QHeaderView, QLabel,
@@ -10,11 +10,11 @@ from PyQt5.QtWidgets import (
 )
 from shapely.geometry import Polygon
 
-from app.core.datamodel import PolygonObstacle, RoadObstacle, RoadObstacleList
+from app.core.datamodel import PolygonObstacle, RoadObstacle
 from app.model.cad_obstacles import open_cad_obstacles
+from app.model.project import OBSTACLE_ADAPTER
 from .cad_obstacle_dialog import CadObstacleImportDialog
 
-OBSTACLE_ADAPTER = TypeAdapter(RoadObstacleList)
 
 _COLUMNS = (
     ("name", "名称"), ("x", "中心 X (m)"), ("y", "中心 Y (m)"),

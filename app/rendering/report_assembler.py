@@ -17,7 +17,8 @@ from docx.enum.text import WD_ALIGN_PARAGRAPH
 from ..core.passability import SweepScenarioResult
 from ..rendering.sweep_view import draw_sweep_view
 from ..rendering.trajectory_validation import build_trajectory_figure
-from ..rendering.verdict_style import split_verdict_segments
+from .summary import HYDRAULIC_SCOPE, cad_summary, clearance_color, clearance_summary, depth_with_bound
+from .verdict_style import split_verdict_segments, verdict_color
 
 
 # ===== 字体工具（复用参考项目 set_font_kai）=====
@@ -46,6 +47,10 @@ def _add_param_table(doc, rows, title_text):
         c = tbl.add_row().cells
         rn = c[0].paragraphs[0].add_run(str(name)); set_font_kai(rn, 12)
         rv = c[1].paragraphs[0].add_run(str(val)); set_font_kai(rv, 12)
+        if name in ("综合结论", "垂直净空", "横向稳定性", "DXF 路面校核"):
+            color = verdict_color(str(val))
+            if color:
+                rv.font.color.rgb = _hex_rgb(color)
     return tbl
 
 
@@ -130,8 +135,10 @@ def assemble_and_save(res: SweepScenarioResult, out_path, *, plot_style="classic
     # —— 三、车道与车辆扫掠结果 ——
     # 只保留最关键信息（所需/可供宽度、内外缘净空、结论类）；计算口径与推导过程
     # 不在此表赘述，详见"五、检验结论"的检验过程。
-    rows = []
+    rows = [("综合结论", res.verdict)]
     m = res.metrics
+    if res.hydraulic:
+        rows.append(("扫掠范围", HYDRAULIC_SCOPE))
     rows.append(("大件运输尺寸级", m.get('size_grade', '')))
     if res.scene == "arc":
         rows.append(("公路等级", m.get('highway_grade', '')))
@@ -152,14 +159,30 @@ def assemble_and_save(res: SweepScenarioResult, out_path, *, plot_style="classic
         widths = (("物理区净宽", "section_net_w"), ("左转处净宽", "lturn_net_w")) if direction == "左转" else (
             ("入口净宽", "entry_net_w"), ("出口净宽", "exit_net_w"))
         rows.extend((f"{label} (m)", f"{m.get(key, 0):.3f}") for label, key in widths)
+    if m.get("split_error"):
+        rows.append(("扫掠校核", str(m["split_error"])))
+    elif "vehicle_depth" in m:
+        source = "参数路面" if res.cad_road is not None else ""
         for label, key in (("车辆", "vehicle"), ("货物", "cargo")):
-            if not m.get("split_error"):
-                rows.append((f"{label}越界面积 / 最大侵入", f"{m.get(f'{key}_outside', 0):.3f} m² / "
-                             f"{m.get(f'{key}_depth', 0):.3f} m"))
-        if m.get("split_error"):
-            rows.append(("扫掠校核", str(m["split_error"])))
-    rows.append(("车货总高 (m)", f"{m.get('total_height', 0):.3f}"))
+            depth = depth_with_bound(m[f"{key}_depth"], m.get(f"{key}_depth_upper"))
+            rows.append((f"{source}{label}越界面积 / 最大侵入", f"{m[f'{key}_outside']:.3f} m² / {depth}"))
+    cad = res.cad_road
+    if cad is not None:
+        rows.append(("DXF 路面校核", cad_summary(res)))
+        if cad.vehicle_outside is not None:
+            for label, area, depth, upper in (
+                    ("车辆", cad.vehicle_outside.area, cad.vehicle_depth, cad.vehicle_depth_upper),
+                    ("货物", cad.cargo_outside.area, cad.cargo_depth, cad.cargo_depth_upper)):
+                rows.append((f"DXF {label}越界面积 / 最大侵入",
+                             f"{area:.3f} m² / {depth_with_bound(depth, upper)}"))
+    height_label = "车货总高" if m.get("tractor_height") else "已知货顶高（总高下限）"
+    rows.append((f"{height_label} (m)", f"{m['total_height']:.3f}"))
     rows.append(("垂直净空", m["vertical_clearance_status"]))
+    if m.get("vertical_clearance_gap") is not None:
+        gap_name = "顶部间隙" if m.get("tractor_height") else "货顶间隙"
+        rows.append((f"{gap_name} (m)", f"{m['vertical_clearance_gap']:.3f}"))
+    if m.get("pending_reason"):
+        rows.append(("待核实事项", m["pending_reason"]))
     rows.append(("横向稳定性", "满足" if m.get('ok') else "不满足"))
     _add_param_table(doc, rows, "三、车道与车辆扫掠结果")
 
@@ -191,7 +214,9 @@ def assemble_and_save(res: SweepScenarioResult, out_path, *, plot_style="classic
             set_font_kai(section.add_run(line[1:-1]), 12, bold=True)
         else:
             _add_formula_para(doc, line, 12)
-    _add_para(doc, f"综合评定：该运输车辆（牵引车-挂车-货物）在该弯道工况下可通行性判定为【{res.verdict}】。", 12, bold=True)
+    _add_formula_para(doc, f"综合评定：该运输车辆（牵引车-挂车-货物）在该弯道工况下可通行性判定为【{res.verdict}】。", 12, bold=True)
+    if clearance_color(res):
+        _add_formula_para(doc, clearance_summary(res), 12, bold=True)
 
     comparison = res.trajectory_comparison
     if comparison is not None:
@@ -215,8 +240,34 @@ def _assemble_meta(res: SweepScenarioResult):
     此处保持与界面对齐：若未提供 bundle 元数据，则仅回填结果内可得信息。
     """
     # 界面在检验时把输入快照挂到 res.user_meta（dict）
-    meta = getattr(res, "user_meta", None) or {}
-    params = []
+    meta = dict(getattr(res, "user_meta", None) or {})
+    m = res.metrics
+    platform = m.get("platform_type") or meta.get("platform_type") or ("液压" if res.hydraulic else "机械")
+    coupling = m.get("coupling_mode") or meta.get("coupling_mode") or "未指定"
+    height = m.get("tractor_height", meta.get("tr_height"))
+    params = [
+        ("弯道类型", "圆弧弯道" if res.scene == "arc" else "直角弯道"),
+        ("车板类型", platform),
+        ("牵引方式", coupling),
+        ("车头实际总高(m)", height or "待核实"),
+    ]
+    if res.scene == "arc":
+        if meta.get("median_type") == "划线" and meta.get("opposing_lane_w") in ("", None):
+            meta["opposing_lane_w"] = "按本车道等宽"
+        elif meta.get("median_type") != "划线":
+            meta.pop("opposing_lane_w", None)
+        if "has_curve_widening" in meta:
+            widened = meta["has_curve_widening"] in (True, "1", "有", "是")
+            meta["has_curve_widening"] = "有" if widened else "无"
+            if not widened:
+                meta.pop("curve_widening_w", None)
+        for name, key in (("道路外半径(m)", "arc_outer_radius"), ("车道宽度(m)", "arc_lane_width"),
+                          ("对向分隔方式", "median_type"), ("对向可借宽度(m)", "opposing_lane_w"),
+                          ("硬路肩宽度(m)", "hard_shoulder_w"), ("左侧路缘带宽度(m)", "left_edgeline_w"),
+                          ("圆曲线加宽", "has_curve_widening"), ("圆曲线加宽值(m)", "curve_widening_w")):
+            if meta.get(key) not in ("", None):
+                params.append((name, meta[key]))
+    link_name = "鹅颈连接长度(m)" if platform == "液压" and coupling == "半挂" else "牵引杆长度(m)"
     mapping = [
         ("货物长度(m)", "c_length"),
         ("货物宽度(m)", "c_width"),
@@ -240,7 +291,7 @@ def _assemble_meta(res: SweepScenarioResult):
         ("牵引车前轴等效转角限位(°)", "tr_max_steering_angle_deg"),
         ("牵引车总长(m)", "tr_length"),
         ("半挂牵引车后悬(m)", "tr_rear_overhang"),
-        ("牵引杆长度(m)", "tr_drawbar_length"),
+        (link_name, "tr_drawbar_length"),
         ("尾钩至后轴距离(m)", "ft_hitch_setback"),
         ("牵引车后悬(m)", "ft_towing_rear_overhang"),
         ("全挂车前悬(m)", "ft_trailer_front_overhang"),
@@ -256,8 +307,6 @@ def _assemble_meta(res: SweepScenarioResult):
     for name, key in mapping:
         if key in meta and meta[key] not in ("", None):
             params.append((name, meta[key]))
-    if not params:
-        params.append(("弯道类型", "圆弧弯道" if res.scene == "arc" else "直角弯道"))
     return {"params": params}
 
 

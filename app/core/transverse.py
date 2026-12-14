@@ -17,6 +17,12 @@ def road_width(road: RoadParams, lane: float) -> float:
     return lane + road.hard_shoulder_w
 
 
+def borrowed_width(road: RoadParams, lane: float) -> float:
+    if road.median_type != "划线":
+        return 0.0
+    return lane if road.opposing_lane_w is None else road.opposing_lane_w
+
+
 def transverse_space_width(road: RoadParams, lane: float) -> float:
     """横向空间宽度（4.2.2）。
     依次计入同向路缘带、硬路肩、行车道；划线分隔时借用对向行车道；
@@ -25,8 +31,7 @@ def transverse_space_width(road: RoadParams, lane: float) -> float:
     w = lane
     w += road.left_edgeline_w          # 左侧路缘带
     w += road.hard_shoulder_w          # 硬路肩
-    if road.median_type != "物理隔离":
-        w += lane                      # 划线分隔可借用对向行车道
+    w += borrowed_width(road, lane)
     if road.has_curve_widening:
         w += road.curve_widening_w     # 圆曲线加宽
     return w

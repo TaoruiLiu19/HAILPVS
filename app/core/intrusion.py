@@ -59,7 +59,8 @@ class RoadIntrusion:
         upper = candidate_distances.max(axis=2).min(axis=1)
         return float(distances[witness]), tuple(map(float, samples[witness])), upper
 
-    def measure(self, outside, *, limit=None):
+    def measure(self, outside, *, limit=None, depth_floor=0.):
+        """Measure a witness and upper bound, allowing playback to stop below a known depth."""
         if outside is None or outside.is_empty:
             return Intrusion(0., 0., None)
         surfaces = list(_surfaces(outside))
@@ -81,7 +82,7 @@ class RoadIntrusion:
             measured, witness, upper = self._measure_triangles(cells)
             if measured > depth:
                 depth, point = measured, witness
-            cutoff = depth + _PRECISION_M
+            cutoff = max(depth + _PRECISION_M, depth_floor)
             if limit is not None and depth <= limit:
                 cutoff = min(cutoff, max(limit, depth + _THRESHOLD_REFINEMENT_M))
             refine = upper > cutoff + _ROUNDING_M

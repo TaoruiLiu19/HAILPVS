@@ -16,7 +16,7 @@ from pydantic import ValidationError
 from app.core.datamodel import (InputBundle, CargoParams, TrailerParams,
                                 TractorParams, RoadParams, ArcCorner,
                                 RightAngleCorner)
-from app.core.passability import _ra_radius_candidates, run_scene
+from app.core.passability import _measure_playback_clearance, _ra_radius_candidates, run_scene
 from app.core.grade import (classify, TABLE_4_3_1, arch_lookup_apply)
 from app.core.kinematics import (TractorTrailerKinematics, build_trajectory_geoms, hydraulic_turn_radii,
                                  axle_steering_geoms,
@@ -28,6 +28,23 @@ from app.core.mechanical_wheels import mechanical_axles
 from app.core.trajectory_validation import reference_trajectory
 from config import (AXLE_STEER_ABS_LIMIT_DEG, MIN_TURN_ANGLE_DEG,
                     TURN_SAFE_CLEARANCE_B12)
+
+
+def test_playback_clearance_finds_an_unsampled_peak_and_measures_shallower_frames():
+    from shapely.geometry import box
+
+    road = box(0, 0, 10, 10)
+    cargo = box(1, 1, 2, 2)
+    depths = [.5] * 24
+    depths[7] = depths[14] = 2.
+    depths[20] = .25
+    frames = [(0, 0, deck, deck, cargo) for deck in (box(1, 8, 2, 10 + depth) for depth in depths)]
+    best, by_frame = _measure_playback_clearance(frames, road)
+    assert best.frame == 7 and best.meters == pytest.approx(-2.)
+    assert len(by_frame) == len(frames)
+    assert by_frame[0].meters == pytest.approx(-.5)
+    assert by_frame[20].meters == pytest.approx(-.25)
+    assert by_frame[14].road_point[1] == pytest.approx(10.)
 
 
 def _tractor():
@@ -56,9 +73,55 @@ def _arc_bundle(lowbed=True, outer=30.0, lane=7.0, grade="三级公路",
         tractor=_tractor(),
         road=RoadParams(road_type="圆弧弯道",
                         arc=ArcCorner(outer_radius=outer, lane_width=lane),
-                        vertical_clearance=vertical, highway_grade=grade,
+                        vertical_clearance=vertical, highway_grade=grade, median_type="划线",
                         lateral_clearance=lateral_clearance),
         max_speed_kmh=10.0, load_factor=1.0)
+
+
+def test_parameter_arc_clearance_matches_full_measurement_on_both_road_edges():
+    from shapely.geometry import box
+    from app.core.passability import _arc_measurement_road, _arc_playback_depth_bound
+
+    bundle = _arc_bundle(outer=30., lane=8.)
+    road = _arc_measurement_road(bundle, 26.)
+    bound = _arc_playback_depth_bound(bundle)
+    inner = box(14., 14., 17., 17.)
+    outer = box(22., 22., 23., 23.)
+    tangent = box(25., -2., 32., 1.)
+    assert math.isfinite(bound(inner)) and math.isfinite(bound(outer))
+    assert math.isinf(bound(tangent))
+    for decks in ((tangent, inner, outer), (tangent, box(15., 15., 18., 18.), outer)):
+        frames = [(0., 0., deck, deck, deck) for deck in decks]
+        expected, expected_frames = _measure_playback_clearance(frames, road)
+        actual, actual_frames = _measure_playback_clearance(frames, road, depth_bound=bound)
+        assert actual == expected
+        assert list(actual_frames.values()) == list(expected_frames.values())
+
+
+@pytest.mark.parametrize("turn_degrees", [90., 140., 179.9])
+def test_towing_binary_search_matches_first_sample_even_when_arc_distance_falls(turn_degrees):
+    from app.core.kinematics import _towing_contact_index
+
+    radius, lead = 8., 6.
+    turn_start, turn_steps = 60, 150
+    turn_stop = turn_start + turn_steps
+    step = math.radians(turn_degrees) / turn_steps
+    hitches = [(radius, lead + i - turn_start) for i in range(turn_start)]
+    for i in range(turn_steps + 1):
+        c, s = math.cos(i * step), math.sin(i * step)
+        hitches.append((radius * c - lead * s, radius * s + lead * c))
+    end_x, end_y = hitches[-1]
+    exit_angle = turn_steps * step + math.pi / 2
+    for distance in [*range(1, 36), 250]:
+        hitches.append((end_x + distance * math.cos(exit_angle), end_y + distance * math.sin(exit_angle)))
+
+    start_angle = math.atan2(lead, radius)
+    for coupling in (0.1, 2., 10., 25., 45., 100.):
+        for i, hitch in enumerate(hitches[:-1]):
+            expected = next(j for j in range(i + 1, len(hitches)) if math.dist(hitch, hitches[j]) >= coupling)
+            actual = _towing_contact_index(hitches, i, coupling, (0., 0.), (turn_start, turn_stop),
+                                           step, start_angle)
+            assert actual == expected
 
 
 def _h_trailer(**kw):
@@ -1233,9 +1296,9 @@ def test_reverse_arc_width_failure_gives_min_lane_and_verifies(monkeypatch):
     measured_paths = []
     measure = passability._measure_playback_clearance
 
-    def record(frames, road):
+    def record(frames, road, **kwargs):
         measured_paths.append(frames)
-        return measure(frames, road)
+        return measure(frames, road, **kwargs)
 
     monkeypatch.setattr(passability, "_measure_playback_clearance", record)
     b = _arc_bundle(lowbed=True, outer=30.0, lane=9.0)

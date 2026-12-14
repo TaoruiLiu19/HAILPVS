@@ -1,4 +1,5 @@
 import math
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 import shapely
@@ -58,6 +59,16 @@ def test_full_trailer_sampling_margin_contains_denser_motion_for_all_four_compon
         attribute = "tractor" if name == "towing" else name
         margin = getattr(coarse.sampling_margins, attribute)
         assert shapely.covers(coarse.footprints[name].buffer(margin), shapes).all()
+
+
+def test_parallel_component_sweeps_preserve_the_serial_result(geometry, dimensions):
+    road = box(-50., -50., 50., 50.)
+    kwargs = dict(approach=6., departure=17.)
+    serial = sweep_full_trailer_bend(geometry, dimensions, road, 20., 90., **kwargs)
+    with ThreadPoolExecutor(max_workers=4) as executor:
+        parallel = sweep_full_trailer_bend(geometry, dimensions, road, 20., 90.,
+                                           map_components=executor.map, **kwargs)
+    assert parallel == serial
 
 
 @pytest.mark.parametrize("direction", [1, -1])

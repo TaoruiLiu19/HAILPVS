@@ -9,13 +9,14 @@ from ezdxf import const, units
 from shapely.geometry.polygon import orient
 
 from app.core.mechanical_wheels import mechanical_axles
-from app.core.passability import _intrusion_text
 from app.core.road_obstacles import displayed_x, to_simulation_geometry
 from .plot_geometry import (
     MECHANICAL_TIRE_RADIUS, display_tractor, hydraulic_axle_plan_geometry, hydraulic_tire_radius,
     hydraulic_wheel_banks, mechanical_axle_plan_geometry, mechanical_trailer_plan_geometry, reference_axle_labels,
     semitrailer_kingpin, spaced_vehicle_frames, wheel_center_tracks, wheel_direction_segment,
 )
+from .summary import HYDRAULIC_SCOPE, arc_sweep_warning, cad_summary, clearance_color, clearance_summary, depth_with_bound
+from .verdict_style import COLOR_GREEN, COLOR_RED, COLOR_WARNING, verdict_color
 
 
 _LAYERS = {
@@ -186,7 +187,10 @@ def build_sweep_dxf(result):
                         "LOCKED_AXLES" if axle.locked else "AXLES")
                 for x, y, heading in hydraulic_wheel_banks(axle, info["psi"]):
                     line(wheel_direction_segment(x, y, heading, hydraulic_tire_radius(axle)), "WHEEL_DIRECTIONS")
-            if towing:
+            if towing and "gooseneck" in towing:
+                polygon_set(towing["gooseneck"], "TOWING_DISPLAY")
+                point_at(towing["kingpin"], "TOWING_DISPLAY")
+            elif towing:
                 line(towing["drawbar"], "TOWING_DISPLAY")
                 if "fork" in towing:
                     first, second, tip = towing["fork"]
@@ -219,6 +223,13 @@ def build_sweep_dxf(result):
     height = min(1., max(.24, extent * .012))
     path_radius = metrics.get("R_path", metrics.get("r_path"))
     notes = [f"HAILPVS 弯道扫掠 · {result.verdict} · 单位 m"]
+    # ACI 30 为橙色。在深色和浅色 CAD 背景上均能与通过、失败区分。
+    aci = {COLOR_RED: 1, COLOR_WARNING: 30, COLOR_GREEN: 3}
+    note_colors = {0: aci[verdict_color(result.verdict)]}
+    clearance = clearance_summary(result)
+    if clearance:
+        note_colors[len(notes)] = aci.get(clearance_color(result), 256)
+        notes.append(clearance)
     if path_radius is not None:
         notes.append(f"所选走行半径 {path_radius:.3f} m")
     if metrics.get("steady_radius_band") is not None:
@@ -226,18 +237,28 @@ def build_sweep_dxf(result):
         notes.append(f"稳态净空半径区间 {lower:.3f}–{upper:.3f} m")
     if metrics.get("radius_refinement_selected"):
         notes.append(f"所选走线来自候选间隙补点（追加试算 {metrics['radius_refinement_tested']} 条）")
-    if any(bound is not None and not bound.ok for bound in metrics.get("sweep_sampling", ())):
+    if warning := arc_sweep_warning(result):
+        note_colors[len(notes)] = 1
+        notes.append(warning)
+    elif any(bound is not None and not bound.ok for bound in metrics.get("sweep_sampling", ())):
         notes.append("参数路面复核：帧间越界上界超出容差")
-    if result.cad_road is not None and result.cad_road.cargo_outside is not None:
+    if result.cad_road is not None:
         cad = result.cad_road
-        notes.append(f"DXF 越界：车辆 {cad.vehicle_outside.area:.3f} m² / {_intrusion_text(cad.vehicle_depth)}"
-                     f" · 货物 {cad.cargo_outside.area:.3f} m² / {_intrusion_text(cad.cargo_depth)}")
+        note_colors[len(notes)] = 256 if cad.ok else 1
+        notes.append(cad_summary(result))
+        if cad.cargo_outside is not None:
+            for body, area, depth, upper in (
+                    ("车辆", cad.vehicle_outside.area, cad.vehicle_depth, cad.vehicle_depth_upper),
+                    ("货物", cad.cargo_outside.area, cad.cargo_depth, cad.cargo_depth_upper)):
+                notes.append(f"DXF 越界：{body} {area:.3f} m² / {depth_with_bound(depth, upper)}")
         if any(bound is not None and not bound.ok for bound in cad.sampling):
             notes.append("DXF 路面复核：帧间越界上界超出容差")
     if any(check.contact is not None and check.contact.sampling_uncertain for check in result.obstacle_checks):
         notes.append("障碍复核：帧间包络可能接触障碍或侵入预留范围")
     if result.hydraulic:
-        notes.append("液压牵引车及连接杆为示意图层，板车和货物参与扫掠判定")
+        mode = metrics.get("coupling_mode", "")
+        link = "鹅颈" if mode == "半挂" else "牵引杆"
+        notes.append(f"液压{mode} · {HYDRAULIC_SCOPE}，牵引车及{link}为示意图层")
     elif metrics.get("tractor_front_track") is None:
         notes.append("牵引车前轮轮距以车宽示意")
     if track_layers:
@@ -247,9 +268,12 @@ def build_sweep_dxf(result):
     for row, message in enumerate(notes):
         layout.add_text(message, dxfattribs={
             **layer_attrs("NOTES"), "style": "HAIL_TEXT", "height": height,
+            "color": note_colors.get(row, 256),
             "insert": (x0, y1 + height * (1.3 + 1.35 * (len(notes) - row - 1))),
         })
-    document.set_modelspace_vport(height=max(extent * 1.25, 2.), center=((x0 + x1) / 2, (y0 + y1) / 2))
+    notes_height = height * (1.35 * len(notes) + 1)
+    document.set_modelspace_vport(height=max((extent + notes_height) * 1.1, 2.),
+                                  center=((x0 + x1) / 2, (y0 + y1 + notes_height) / 2))
     return document
 
 

@@ -137,7 +137,7 @@ def _failing_lookup_bundle():
         road=RoadParams(road_type="圆弧弯道",
                         arc=ArcCorner(outer_radius=30.0, lane_width=7.0,
                                       trajectory_mode="center"),
-                        vertical_clearance=7.5, highway_grade="三级公路"),
+                        vertical_clearance=7.5, highway_grade="三级公路", median_type="划线"),
         max_speed_kmh=10.0)
 
 
@@ -331,6 +331,7 @@ def test_arc_summary_shows_actual_lookup_instead_of_comparing_geometric_width():
 
     bundle = _hydraulic_arc_bundle()
     bundle.road.arc.lane_width = 5.2
+    bundle.road.median_type = "划线"
     bundle.road.lateral_clearance = 0.0
     bundle.trailer.axle_spacing = 7.5
     result = run_scene(bundle)

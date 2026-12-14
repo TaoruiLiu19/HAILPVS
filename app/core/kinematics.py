@@ -4,6 +4,7 @@
 由鞍座速度和挂车转动中心轴的无侧滑约束确定挂车航向。
 """
 from __future__ import annotations
+from bisect import bisect_left
 from dataclasses import dataclass
 import math
 
@@ -516,7 +517,8 @@ def axle_steering_geoms(base_x, base_y, psi, trailer, rho, na=None, locked_axles
 def hydraulic_arc_trajectory(bundle: InputBundle, b12, radius, turn_deg,
                              straight=6.0, dt=0.05, draw_step=8,
                              center=(0.0, 0.0), *, max_step=None,
-                             include_envelope=True, exit_straight=None, turn_frames=None):
+                             include_envelope=True, exit_straight=None, turn_frames=None,
+                             include_towing=True):
     """液压轴线挂车专属刚性圆周轨迹（D5：行为区分可视化）。
 
     整车刚体绕转弯圆心 O 以 radius 为半径做匀速圆周运动（无铰接尾摆），
@@ -586,14 +588,79 @@ def hydraulic_arc_trajectory(bundle: InputBundle, b12, radius, turn_deg,
                         "steering_limit_deg": allowed,
                         "n_tires": _axle_tire_count(tl), "tire_columns": tl.column_count}))
 
-    vgeoms = _attach_hydraulic_towing(bundle, vgeoms)
+    if include_towing:
+        vgeoms = attach_hydraulic_towing(bundle, vgeoms, center, (line_pts, line_pts + n))
 
     from .swept_path import polylist_to_multipoly
     swept = polylist_to_multipoly(vgeoms) if include_envelope else None
     return vgeoms, swept
 
 
-def _attach_hydraulic_towing(bundle, frames):
+def _towing_contact_index(hitches, index, coupling, center, turn_frames, angle_step, start_angle):
+    """Locate the first reach of the drawbar circle on a tangent–arc–tangent path."""
+    first_turn, last_turn = turn_frames
+    hitch = hitches[index]
+
+    def reaches(j):
+        return math.dist(hitch, hitches[j]) >= coupling
+
+    # Distance along a straight is convex. Starting inside the drawbar
+    # circle gives either no crossing or one outward crossing.
+    if index < first_turn and reaches(first_turn):
+        return bisect_left(range(index + 1, first_turn + 1), True, key=reaches) + index + 1
+
+    if index < last_turn:
+        first = max(index + 1, first_turn)
+        peak = last_turn
+        if angle_step:
+            # On the arc the maximum is at the opposite polar angle,
+            # or at an endpoint when that angle is outside the interval.
+            opposite = math.atan2(hitch[1] - center[1], hitch[0] - center[0]) + math.pi
+            phase = math.copysign(1., angle_step) * (opposite - start_angle)
+            position = first_turn + (phase % math.tau) / abs(angle_step)
+            nearest = math.floor(position)
+            candidates = (first, last_turn, max(first, min(last_turn, nearest)),
+                          max(first, min(last_turn, nearest + 1)))
+            peak = max(candidates, key=lambda j: math.dist(hitch, hitches[j]))
+        if reaches(peak):
+            return bisect_left(range(first, peak + 1), True, key=reaches) + first
+
+    first = max(index + 1, last_turn + 1)
+    # The synthetic last point extends far enough to guarantee a crossing.
+    return bisect_left(range(first, len(hitches)), True, key=reaches) + first
+
+
+def _gooseneck_display(bundle, frames, hitches, coupling):
+    """液压半挂示意。鹅颈随板车刚性转动，车头方向取牵引销轨迹的切向。"""
+    from shapely.geometry import Polygon
+    from .tractor_drawing import tractor_drawing
+
+    tr, tl = bundle.tractor, bundle.trailer
+    pins = [(x + coupling * math.cos(frame[5]["psi"]), y + coupling * math.sin(frame[5]["psi"]))
+            for frame, (x, y) in zip(frames, hitches)]
+    result = []
+    for i, (frame, hitch, pin) in enumerate(zip(frames, hitches, pins)):
+        start, end = pins[max(0, i - 1)], pins[min(len(pins) - 1, i + 1)]
+        heading = math.atan2(end[1] - start[1], end[0] - start[0])
+        # 鞍座约在后轴组上方。没有实车鞍座尺寸时只绘制连接关系。
+        overhang = min(tr.length * .22, coupling * .7)
+        rear = pin[0] - overhang * math.cos(heading), pin[1] - overhang * math.sin(heading)
+        towing = tractor_drawing(rear, heading, tr.length, tr.width,
+                                 tr.axle_count or 3, tr.wheel_columns)
+        psi = frame[5]["psi"]
+        ux, uy = math.cos(psi), math.sin(psi)
+        width = min(tl.width, tr.width)
+        neck = Polygon([(hitch[0] + x * coupling * ux - y * width * uy,
+                         hitch[1] + x * coupling * uy + y * width * ux)
+                        for x, y in ((0, -.34), (.42, -.18), (1, -.14),
+                                     (1, .14), (.42, .18), (0, .34))])
+        towing.update(gooseneck=neck, kingpin=pin)
+        frame[5]["towing"] = towing
+        result.append((*frame, towing["outline"]))
+    return result
+
+
+def attach_hydraulic_towing(bundle, frames, center, turn_frames):
     """沿车板前牵引点轨迹放置牵引杆和车头。车头为展示用近似，不参与 B.1.2 校核。"""
     from .tractor_drawing import tractor_drawing
 
@@ -602,19 +669,23 @@ def _attach_hydraulic_towing(bundle, frames):
     coupling = float(tl.coupling_length or tr.drawbar_length or 2.0)
     hitches = [(f[0] + tl.length / 2 * math.cos(f[5]["psi"]),
                 f[1] + tl.length / 2 * math.sin(f[5]["psi"])) for f in frames]
+    if tl.coupling_type == "鹅颈":
+        return _gooseneck_display(bundle, frames, hitches, coupling)
     last_psi = frames[-1][5]["psi"]
     last_hitch = hitches[-1]
     extension = coupling + max(math.dist(hitch, last_hitch) for hitch in hitches) + tr.length
     hitches.append((last_hitch[0] + extension * math.cos(last_psi),
                     last_hitch[1] + extension * math.sin(last_psi)))
+    first_turn, last_turn = turn_frames
+    arc_start = hitches[first_turn]
+    start_angle = math.atan2(arc_start[1] - center[1], arc_start[0] - center[0])
+    angle_step = (frames[last_turn][5]["psi"] - frames[first_turn][5]["psi"]) / (last_turn - first_turn)
     result = []
     for index, frame in enumerate(frames):
         hitch = hitches[index]
         # 在前方轨迹上求距离为牵引杆长度的交点，转弯时车头先于板车转向。
-        for j in range(index + 1, len(hitches)):
-            end = hitches[j]
-            if math.dist(hitch, end) >= coupling:
-                break
+        j = _towing_contact_index(hitches, index, coupling, center, turn_frames, angle_step, start_angle)
+        end = hitches[j]
         start = hitches[j - 1]
         dx, dy = end[0] - start[0], end[1] - start[1]
         px, py = start[0] - hitch[0], start[1] - hitch[1]

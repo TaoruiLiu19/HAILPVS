@@ -86,9 +86,7 @@ def classify_bundle(bundle: InputBundle) -> str:
     cargo = bundle.cargo
     total_l = max(tl.length, cargo.length) + bundle.tractor.length
     total_b = max(tl.width, cargo.width)
-    total_h = tl.deck_height + cargo.height
-    hydraulic = "液压" in tl.trailer_type
-    return classify(total_l, total_b, total_h, hydraulic)
+    return classify(total_l, total_b, bundle.total_height, tl.platform_type == "液压")
 
 
 def arch_lookup_min_radius(grade: str):

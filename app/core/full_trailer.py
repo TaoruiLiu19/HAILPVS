@@ -6,7 +6,6 @@ import math
 import numpy as np
 from pydantic import BaseModel, Field, model_validator
 import shapely
-from shapely.geometry import LineString, Polygon
 from shapely.ops import unary_union
 
 from .kinematics import _rect_into, advance_axle
@@ -89,30 +88,39 @@ def full_trailer_axle_points(geometry, pose):
 
 def full_trailer_footprints(geometry, dimensions, pose):
     """Return separate towing vehicle, drawbar, trailer deck and cargo polygons."""
-    towing_forward_reach = dimensions.towing_length - dimensions.towing_rear_overhang
-    trailer_rear_reach = dimensions.trailer_length - dimensions.trailer_front_overhang
-    if towing_forward_reach < geometry.towing_wheelbase:
-        raise ValueError("牵引车前轴须位于车身范围内。")
-    if trailer_rear_reach < geometry.trailer_wheelbase:
-        raise ValueError("全挂车后轴须位于车板范围内。")
+    return full_trailer_footprint_frames(geometry, dimensions, [pose])[0]
 
+
+def _footprint_coordinates(geometry, dimensions, pose):
     def rectangle(x, y, heading, offset, length, width):
         vertices = []
         _rect_into(x + offset * math.cos(heading), y + offset * math.sin(heading),
                    heading, length, width, vertices)
-        return Polygon(vertices)
+        return vertices
 
     hitch, front, _ = full_trailer_axle_points(geometry, pose)
     towing = rectangle(pose.x, pose.y, pose.towing_heading,
                        dimensions.towing_length / 2 - dimensions.towing_rear_overhang,
                        dimensions.towing_length, dimensions.towing_width)
-    drawbar = LineString((hitch, front)).buffer(dimensions.drawbar_width / 2, cap_style="flat")
     deck_offset = dimensions.trailer_front_overhang - dimensions.trailer_length / 2
     deck = rectangle(*front, pose.trailer_heading, deck_offset,
                      dimensions.trailer_length, dimensions.trailer_width)
     cargo = rectangle(*front, pose.trailer_heading, deck_offset + dimensions.cargo_offset,
                       dimensions.cargo_length, dimensions.cargo_width)
-    return towing, drawbar, deck, cargo
+    return towing, (hitch, front), deck, cargo
+
+
+def full_trailer_footprint_frames(geometry, dimensions, poses):
+    """Build all polygons of each body in a single GEOS call."""
+    if dimensions.towing_length - dimensions.towing_rear_overhang < geometry.towing_wheelbase:
+        raise ValueError("牵引车前轴须位于车身范围内。")
+    if dimensions.trailer_length - dimensions.trailer_front_overhang < geometry.trailer_wheelbase:
+        raise ValueError("全挂车后轴须位于车板范围内。")
+    if not poses:
+        return []
+    towing, links, deck, cargo = zip(*(_footprint_coordinates(geometry, dimensions, pose) for pose in poses))
+    drawbars = shapely.buffer(shapely.linestrings(links), dimensions.drawbar_width / 2, cap_style="flat")
+    return list(zip(shapely.polygons(towing), drawbars, shapely.polygons(deck), shapely.polygons(cargo)))
 
 
 def full_trailer_min_radius(geometry):
@@ -221,9 +229,13 @@ class FullTrailerSweep:
     sampling_margins: SweepMargins = SweepMargins()
 
 
-def full_trailer_sweep_footprints(frames):
-    return {name: unary_union(connect_sweep_poses(parts))
-            for name, parts in zip(("towing", "drawbar", "deck", "cargo"), zip(*frames))}
+def _component_envelope(poses):
+    return unary_union(connect_sweep_poses(poses))
+
+
+def full_trailer_sweep_footprints(frames, *, map_components=map):
+    envelopes = map_components(_component_envelope, zip(*frames))
+    return dict(zip(("towing", "drawbar", "deck", "cargo"), envelopes))
 
 
 def full_trailer_playback_frames(geometry, poses, parts, curvatures, *, center=(0., 0.)):
@@ -243,14 +255,14 @@ def full_trailer_playback_frames(geometry, poses, parts, curvatures, *, center=(
 
 
 def sweep_full_trailer_bend(geometry, dimensions, road, radius, turn_deg, *,
-                           approach, departure, max_step=0.15):
+                           approach, departure, max_step=0.15, map_components=map):
     """Measure steering and component sweep beyond a road in the same coordinates."""
     if road.geom_type not in ("Polygon", "MultiPolygon") or road.is_empty or not road.is_valid:
         raise ValueError("全挂车扫掠需要有效的道路面。")
     poses, turn_frames = simulate_full_trailer_bend(
         geometry, radius, turn_deg, approach=approach, departure=departure, max_step=max_step)
-    frames = [full_trailer_footprints(geometry, dimensions, pose) for pose in poses]
-    footprints = full_trailer_sweep_footprints(frames)
+    frames = full_trailer_footprint_frames(geometry, dimensions, poses)
+    footprints = full_trailer_sweep_footprints(frames, map_components=map_components)
     outside = {name: shape.difference(road) for name, shape in footprints.items()}
     required = max(abs(pose.front_steering_deg) for pose in poses)
     # At each instant, test physical body projections. The drawbar intentionally
