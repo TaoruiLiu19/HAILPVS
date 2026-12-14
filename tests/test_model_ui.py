@@ -727,6 +727,9 @@ def test_hydraulic_bends_select_clear_candidates(monkeypatch, number, x, y, radi
         bundle = window.collect_bundle()
         if bundle.road.arc:
             bundle.road.arc.trajectory_mode = "auto"
+        else:
+            # 此障碍的位置针对原中心线，仍应通过改变半径避让。
+            bundle.road.right_angle.trajectory_mode = "center"
         baseline = run_scene(bundle)
         bundle.road.obstacles = [RoadObstacle(x=x, y=y, length=.10, width=.10)]
         from app.core import passability
@@ -747,6 +750,61 @@ def test_hydraulic_bends_select_clear_candidates(monkeypatch, number, x, y, radi
         assert not any(check.contact for check in selected.obstacle_checks)
         assert len(measured_paths) == 1 and measured_paths[0] is selected.playback_frames
         assert len(selected.playback_frame_clearances) == len(selected.playback_frames)
+    finally:
+        window.close()
+        app.processEvents()
+
+
+@pytest.mark.parametrize("number", [5, 7, 4, 10])
+def test_bend_outer_default_and_saved_center(monkeypatch, tmp_path, number):
+    from app.model.project import save_model
+    from app.core.road_obstacles import displayed_x
+
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    app = QApplication.instance() or QApplication([])
+    window = main_window.MainWindow()
+    try:
+        model = load_model(next(EXAMPLE_ROOT.glob(f"示例{number}_*.model")))
+        model.pop("trajectory_mode", None)
+        window.unpack_model_data(model)
+        combo = window.cmb_trajectory
+        assert not combo.isHidden() and combo.isEnabled()
+        assert combo.currentData() == "auto" and "靠外侧" in combo.currentText()
+        outer = run_scene(window.collect_bundle())
+        m = outer.metrics
+        assert m["trajectory_mode"] == "auto"
+        window.cur_result = outer
+        combo.setCurrentIndex(combo.findData("center"))
+        assert window.cur_result is None
+        path = tmp_path / "center.model"
+        save_model(window.pack_model_data(), path)
+        window.unpack_model_data(model)
+        assert combo.currentData() == "auto"
+        window.unpack_model_data(load_model(path))
+        assert combo.currentData() == "center"
+        centered = run_scene(window.collect_bundle())
+        assert centered.metrics["trajectory_mode"] == "center"
+        if outer.scene == "arc":
+            assert m["trajectory_offset"] > 0
+            assert centered.metrics["trajectory_offset"] == pytest.approx(0)
+            return
+
+        assert centered.road.equals(outer.road)
+        px, py = centered.metrics["corner_point"]
+        assert m["corner_point"] == (px, py)
+        assert centered.travel_path[0][0] == pytest.approx(px)
+        assert centered.travel_path[-1][1] == pytest.approx(py)
+        assert m["entry_offset"] > 0 and m["exit_offset"] > 0
+        sign = 1 if m["turn_direction"] == "左转" else -1
+        x = displayed_x(outer.travel_path[0][0], m)
+        assert x == pytest.approx(px + sign * m["entry_offset"])
+        assert outer.travel_path[-1][1] == pytest.approx(py + m["exit_offset"])
+        if outer.hydraulic:
+            assert outer.playback_frames[-1][6].bounds[0] > outer.road.bounds[0]
+        layout = build_sweep_dxf(outer).modelspace()
+        travel, = layout.query('LWPOLYLINE[layer=="TRAVEL_PATH"]')
+        assert travel.get_points("xy")[0][0] == pytest.approx(x)
+        assert any("进出弯外移" in t.dxf.text for t in layout.query("TEXT"))
     finally:
         window.close()
         app.processEvents()
@@ -977,6 +1035,9 @@ def test_hydraulic_intersection_probes_between_coarse_cad_routes(monkeypatch):
         assert result.pass_ok and result.cad_road.ok
         assert result.metrics["r_path"] == pytest.approx(target)
         assert result.metrics["radius_refinement_selected"]
+        assert result.metrics["trajectory_mode"] == "auto"
+        assert result.metrics["entry_offset"] == result.metrics["exit_offset"] == 0
+        assert "采用进出口中心线" in result.metrics["trajectory_note"]
     finally:
         window.close()
         app.processEvents()

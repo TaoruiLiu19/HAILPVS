@@ -575,12 +575,12 @@ class MainWindow(QMainWindow):
         self.cmb_grade = _new_combo(HIGHWAY_GRADES, "三级公路")
         self._add_row(form, "highway_grade", "公路等级", self.cmb_grade)
         self.cmb_trajectory = _new_combo(())
-        self.cmb_trajectory.addItem("自动寻优（贴外侧）", "auto")
-        self.cmb_trajectory.addItem("居中走线（桥梁）", "center")
+        self.cmb_trajectory.addItem("靠外侧行驶（默认）", "auto")
+        self.cmb_trajectory.addItem("居中行驶", "center")
         self.cmb_trajectory.setCurrentIndex(0)
         self.cmb_trajectory.setToolTip(
-            "自动寻优：优先在车道内选满足道路和障碍校核的外侧走行半径；"
-            "居中走线：车辆沿道路中心线，适用于小半径弯桥、独柱墩桥梁。")
+            "靠外侧行驶优先从弯外侧选线，受限时向中心调整。直角弯左转靠右，右转靠左。"
+            "居中行驶沿圆弧中心线或直角弯进出口中心线行驶。")
         self._add_row(form, "trajectory_mode", "走线方式", self.cmb_trajectory)
         self._add_edits(form, _ARC_FIELDS, self._arc_edits)
         self._add_edits(form, _RIGHT_FIELDS, self._right_edits)
@@ -640,7 +640,7 @@ class MainWindow(QMainWindow):
         if is_arc:
             inactive.update(("turn_direction", *self._right_edits))
         else:
-            inactive.update(("highway_grade", "trajectory_mode", *self._arc_edits,
+            inactive.update(("highway_grade", *self._arc_edits,
                              "median_type", "has_curve_widening", *(key for _, key, _ in _SPACE_FIELDS)))
         if self.cmb_median.currentText() != "划线":
             inactive.add("opposing_lane_w")
@@ -922,6 +922,7 @@ class MainWindow(QMainWindow):
                 for key in ("W_section", "W_lturn") if key not in inactive
             }
             road = RoadParams(right_angle=RightAngleCorner(
+                                  trajectory_mode=self.cmb_trajectory.currentData(),
                                   entry_width=self._f_right("entry_width"),
                                   exit_width=self._f_right("exit_width"),
                                   corner_radius=self._f_right("corner_radius"),

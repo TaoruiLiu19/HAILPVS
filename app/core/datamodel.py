@@ -147,6 +147,8 @@ class ArcCorner(BaseModel):
 
 class RightAngleCorner(BaseModel):
     """直角弯道。"""
+    trajectory_mode: Literal["auto", "center"] = Field(
+        "auto", description="靠外侧行驶时优先外移进出口切线，居中时固定使用道路中心线")
     entry_width: float = Field(gt=0, description="入口宽(m)")
     exit_width: float = Field(gt=0, description="出口宽(m)")
     corner_radius: float = Field(0.0, ge=0, description="弯道内半径(m)")

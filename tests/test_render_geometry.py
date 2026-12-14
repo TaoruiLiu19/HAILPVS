@@ -318,9 +318,11 @@ def test_view_metrics_come_from_result_not_hardcoded():
     assert res.metrics["turn_center"] == (0.0, 0.0)
     assert res.metrics["turn_deg"] == pytest.approx(140.0)
     ra = run_scene(_right_angle_bundle()).metrics
-    # 直角弯：圆心 = 路口角点 −(r, r)，半径由寻优确定（不再硬编码 (0,0)）
+    # 转弯圆心跟随实际走线，绘图镜像轴仍经过原路口角点。
     px, py = ra["corner_point"]
-    assert ra["turn_center"] == pytest.approx((px - ra["r_path"], py - ra["r_path"]))
+    assert ra["entry_offset"] > 0 and ra["exit_offset"] > 0
+    assert ra["turn_center"] == pytest.approx((px + ra["entry_offset"] - ra["r_path"],
+                                               py + ra["exit_offset"] - ra["r_path"]))
     assert ra["r_path"] > 0.0
     assert ra["turn_deg"] == pytest.approx(90.0)
 
