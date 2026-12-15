@@ -3,7 +3,6 @@
 import math
 import os
 from concurrent.futures import ThreadPoolExecutor
-from itertools import chain
 
 import numpy as np
 import shapely
@@ -66,14 +65,14 @@ def _turn_candidates(bundle, geometry, is_arc, sigma):
 
 
 def _evaluate(bundle, geometry, dimensions, road, center, radius, turn_deg, departure, extension=0.0,
-              cad_geometry=None, *, map_components=map):
+              cad_geometry=None, *, line, map_components=map):
     local_road = translate(road, -center[0], -center[1])
     step = shared._SWEEP_STEP
     measure = RoadIntrusion(local_road)
     for attempt in range(3):
         sweep = sweep_full_trailer_bend(geometry, dimensions, local_road, radius, turn_deg,
-                                       approach=shared._STRAIGHT + extension,
-                                       departure=departure + extension, max_step=step,
+                                       approach=shared._STRAIGHT + extension + line.approach,
+                                       departure=departure + extension + line.departure, max_step=step,
                                        map_components=map_components)
         parts = ("towing", "drawbar", "deck")
         vehicle = unary_union([sweep.outside[name] for name in parts])
@@ -175,12 +174,14 @@ def _run_full_trailer_scene(bundle, with_playback_clearance, *, map_components=m
     refined = 0
     found = False
     probes = radius_gap_probes(candidates) if search or cad_geometry is not None else ()
-    for radius in chain(candidates, probes):
-        center = corner if is_arc else shared._ra_turn_center(corner, radius, turn_deg)
+    lines = ([shared._IntersectionLine(corner)] if is_arc else
+             shared._intersection_lines(bundle, corner, turn_deg, sigma))
+    for radius, line in shared._line_trials(lines, candidates, probes):
+        center = corner if is_arc else shared._ra_turn_center(line.corner, radius, turn_deg)
         extension = ((candidates[0] - radius) * math.tan(math.radians(turn_deg) / 2)
                      if not is_arc and (search or cad_geometry is not None) else 0.0)
         trial = _evaluate(bundle, geometry, dimensions, road, center, radius, turn_deg, departure, extension,
-                          cad_geometry=cad_geometry, map_components=map_components)
+                          cad_geometry=cad_geometry, line=line, map_components=map_components)
         refined += int(radius not in coarse)
         sweep, vehicle, cargo, _, split_ok, outer, inner, channel, valid, _, _, cad_check = trial
         swept_width = outer - inner
@@ -215,12 +216,12 @@ def _run_full_trailer_scene(bundle, with_playback_clearance, *, map_components=m
                  cad_check is not None and not cad_check.ok, not valid or not articulation_ok,
                  vehicle.area + cargo.area)
         if best is None or score < best[0]:
-            best = (score, radius, center, trial, width_checks, towing_ok, frames, checks, cad_check)
+            best = (score, radius, center, trial, width_checks, towing_ok, frames, checks, cad_check, line)
         if passes:
             found = True
             break
 
-    _, radius, center, trial, width_checks, towing_ok, frames, checks, cad_check = best
+    _, radius, center, trial, width_checks, towing_ok, frames, checks, cad_check, line = best
     sweep, vehicle, cargo, depths, split_ok, outer, inner, channel, valid, step, sampling, _ = trial
     result = shared.SweepScenarioResult()
     result.full_trailer = True
@@ -269,6 +270,9 @@ def _run_full_trailer_scene(bundle, with_playback_clearance, *, map_components=m
     }
     if is_arc:
         metrics.update(
+            trajectory_mode=arc.trajectory_mode,
+            trajectory_note=("居中行驶，沿道路中心线。" if arc.trajectory_mode == "center" else
+                             f"靠外侧行驶优先，相对中心线偏移 {radius-centerline:+.3f} m。"),
             geometry_swept_w=outer-inner, W_needed=outer-inner+sigma,
             W_swept=outer-inner+sigma, W=channel, turn_channel_w=channel,
             trajectory_offset=radius-centerline, clearance_inner=inner-(arc.outer_radius-arc.lane_width),
@@ -276,16 +280,18 @@ def _run_full_trailer_scene(bundle, with_playback_clearance, *, map_components=m
             swept_width_ok=width_checks[1], inner_clearance_ok=width_checks[2],
             outer_clearance_ok=width_checks[3])
     else:
+        shared._record_intersection_line(metrics, ra, line)
         metrics["direction_width_ok"] = width_checks[0]
     result.metrics = metrics
     result.pass_ok = (valid and metrics["steering_ok"] and sweep.interference_area <= shared._TOL
                       and all(split_ok) and all(width_checks))
     result.verdict_lines = shared._vehicle_cargo_lines(bundle) + [
         "【轨迹与扫掠量测】",
+        metrics["trajectory_note"],
         f"牵引杆长 {geometry.drawbar_length:.3f} m，尾钩后置 {geometry.hitch_setback:.3f} m，"
         f"前后轴组距 {geometry.trailer_wheelbase:.3f} m。",
         f"牵引车后轴走行半径 {radius:.3f} m，前转盘限位对应的稳态最小半径 "
-        f"{full_trailer_min_radius(geometry):.3f} m（初选走线 {len(candidates)} 条）。",
+        f"{full_trailer_min_radius(geometry):.3f} m（初选半径 {len(candidates)} 个）。",
         f"全程前转盘峰值所需 {sweep.required_angle_deg:.3f}°，允许 "
         f"{geometry.front_steering_limit_deg:g}° → {'满足' if sweep.steering_ok else '不满足'}",
         f"牵引车前轴所需等效转角 {math.degrees(math.atan(geometry.towing_wheelbase / radius)):.3f}°，"

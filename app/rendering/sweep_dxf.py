@@ -13,7 +13,7 @@ from app.core.road_obstacles import displayed_x, to_simulation_geometry
 from .plot_geometry import (
     MECHANICAL_TIRE_RADIUS, display_tractor, hydraulic_axle_plan_geometry, hydraulic_tire_radius,
     hydraulic_wheel_banks, mechanical_axle_plan_geometry, mechanical_trailer_plan_geometry, reference_axle_labels,
-    semitrailer_kingpin, spaced_vehicle_frames, wheel_center_tracks, wheel_direction_segment,
+    semitrailer_kingpin, spaced_vehicle_frames, trajectory_label, wheel_center_tracks, wheel_direction_segment,
 )
 from .summary import HYDRAULIC_SCOPE, arc_sweep_warning, cad_summary, clearance_color, clearance_summary, depth_with_bound
 from .verdict_style import COLOR_GREEN, COLOR_RED, COLOR_WARNING, verdict_color
@@ -232,6 +232,8 @@ def build_sweep_dxf(result):
         notes.append(clearance)
     if path_radius is not None:
         notes.append(f"所选走行半径 {path_radius:.3f} m")
+    if selection := trajectory_label(metrics, result.scene):
+        notes.append(selection)
     if metrics.get("steady_radius_band") is not None:
         lower, upper = metrics["steady_radius_band"]
         notes.append(f"稳态净空半径区间 {lower:.3f}–{upper:.3f} m")

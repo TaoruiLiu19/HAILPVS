@@ -15,6 +15,7 @@ from docx.oxml.ns import qn
 from docx.enum.text import WD_ALIGN_PARAGRAPH
 
 from ..core.passability import SweepScenarioResult
+from .plot_geometry import trajectory_label
 from ..rendering.sweep_view import draw_sweep_view
 from ..rendering.trajectory_validation import build_trajectory_figure
 from .summary import HYDRAULIC_SCOPE, cad_summary, clearance_color, clearance_summary, depth_with_bound
@@ -137,6 +138,8 @@ def assemble_and_save(res: SweepScenarioResult, out_path, *, plot_style="classic
     # 不在此表赘述，详见"五、检验结论"的检验过程。
     rows = [("综合结论", res.verdict)]
     m = res.metrics
+    if selection := trajectory_label(m, res.scene):
+        rows.append(("实际走线", selection))
     if res.hydraulic:
         rows.append(("扫掠范围", HYDRAULIC_SCOPE))
     rows.append(("大件运输尺寸级", m.get('size_grade', '')))

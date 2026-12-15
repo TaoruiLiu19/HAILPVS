@@ -825,9 +825,28 @@ def test_right_angle_radius_is_optimized_not_magic():
     assert m["vehicle_outside"] <= 0.10 and m["cargo_outside"] <= 0.10
     assert m["overrun_best"] <= 0.10
     assert m["r_path"] > 0.5 * max(18.5, 14.0)
-    # 圆心 = 路口角点 −(r, r)：弧与两条直道中心线相切
+    # 默认优先外侧，弧与外移后的进出弯走线相切，路口几何不变。
     px, py = m["corner_point"]
-    assert m["turn_center"] == pytest.approx((px - m["r_path"], py - m["r_path"]))
+    assert (px, py) == (22.5, 22.5)
+    assert (m["entry_offset"], m["exit_offset"]) == pytest.approx((6.25, 4.0))
+    assert m["turn_center"] == pytest.approx((px + 6.25 - m["r_path"], py + 4 - m["r_path"]))
+
+
+def test_right_angle_outer_line_adjusts_for_fixed_entry_obstacle():
+    from app.core.datamodel import RoadObstacle
+    from app.core.road_obstacles import displayed_x
+
+    bundle = _ra_bundle()
+    original = run_scene(bundle)
+    x, y = original.travel_path[0]
+    bundle.road.obstacles = [RoadObstacle(x=displayed_x(x + 2.35, original.metrics), y=y,
+                                          width=.1, length=.1)]
+    adjusted = run_scene(bundle)
+    assert adjusted.pass_ok and adjusted.metrics["obstacle_search_blocked"] > 0
+    assert adjusted.road.equals(original.road)
+    assert adjusted.travel_path[0][1] == pytest.approx(y)
+    assert 0 < adjusted.metrics["entry_offset"] < original.metrics["entry_offset"]
+    assert not adjusted.obstacle_checks[0].contact
 
 
 def test_right_angle_swept_check_is_universal():
@@ -856,7 +875,12 @@ def test_right_angle_swept_check_is_universal():
 def test_right_angle_rejects_overrun_between_previously_drawn_poses():
     bundle = _ra_bundle(hyd=False, entry=12, exit_w=12, cargo_width=3)
     bundle.road.right_angle.corner_radius = 9.26
+    outer = run_scene(bundle)
+    assert outer.metrics["entry_offset"] > 0
+    assert outer.metrics["vehicle_outside"] == 0
+    bundle.road.right_angle.trajectory_mode = "center"
     res = run_scene(bundle)
+    assert res.road.equals(outer.road)
     assert res.metrics["direction_width_ok"]
     assert res.metrics["sweep_step"] <= 0.15 + 1e-9
     assert 0 < res.metrics["vehicle_outside"] < res.metrics["sweep_area_tolerance"]

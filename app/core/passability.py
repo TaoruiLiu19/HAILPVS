@@ -704,7 +704,7 @@ def _arc_choose_radius(bundle, kin, hydraulic, sigma, r_in, r_out, r_center, can
         return last, (f"稳态净空区间 [{first:.4f}, {last:.4f}] m，"
                       f"首轮候选未覆盖此区间，试算外侧走线 {last:.4f} m。"), band
     offset = best - r_center
-    return best, (f"自动寻优走线：走行半径 {best:.3f} m（相对中心线外移 {offset:+.3f} m），"
+    return best, (f"靠外侧行驶优先，自动寻优走线：走行半径 {best:.3f} m（相对中心线 {offset:+.3f} m），"
                   f"内/外缘净空均满足 σ={sigma:g} m"), None
 
 
@@ -1267,12 +1267,72 @@ def _ra_radius_candidates(bundle, entry_w, exit_w, corner_xy):
     return [r_lo + (r_hi - r_lo) * i / (n - 1) for i in range(n)]
 
 
-def _simulate_right_angle(bundle, turn_deg, r_path, corner_xy, max_step, extension=0.0):
+@dataclass(frozen=True)
+class _IntersectionLine:
+    """仿真坐标中两条走线切线的交点。道路角点及右转镜像轴保持不变。"""
+    corner: tuple[float, float]
+    entry_offset: float = 0.
+    exit_offset: float = 0.
+    approach: float = 0.
+    departure: float = 0.
+
+
+def _intersection_lines(bundle, corner, turn_deg, sigma):
+    ra = bundle.road.right_angle
+    middle = _IntersectionLine(corner)
+    if ra.trajectory_mode == "center":
+        return [middle]
+    width = max(bundle.trailer.width, bundle.cargo.width)
+    if not _is_hydraulic(bundle):
+        width = max(width, bundle.tractor.width)
+    reserve = width / 2 + sigma
+    entry = max(0., ra.entry_width / 2 - reserve)
+    exit_ = max(0., ra.exit_width / 2 - reserve)
+    # 入弯法向为 (1,0)，出弯法向为 (cos θ,sin θ)。交点沿两条切线
+    # 的投影分别用于补长直道，防止外移后漏掉原始起终桩位的障碍。
+    angle = math.radians(turn_deg)
+    c, s = math.cos(angle), math.sin(angle)
+    # 小交角且进出口不等宽时，限制较宽侧的偏移，避免切点退到原直道之外。
+    if c > _TOL:
+        entry, exit_ = min(entry, exit_ / c), min(exit_, entry / c)
+    if max(entry, exit_) <= _TOL:
+        return [middle]
+    dy = (exit_ - c * entry) / s
+    along_exit = (entry - c * exit_) / s
+    lines = [_IntersectionLine((corner[0] + f * entry, corner[1] + f * dy),
+                               f * entry, f * exit_, max(0., f * dy), max(0., f * along_exit))
+             for f in (1., .75, .5, .25)]
+    return [*lines, middle]
+
+
+def _record_intersection_line(metrics, ra, line):
+    if ra.trajectory_mode == "center":
+        note = "居中行驶，进出口切线均沿道路中心线。"
+    elif line.entry_offset or line.exit_offset:
+        side = "左" if ra.turn_direction == "右转" else "右"
+        note = (f"靠外侧行驶，入弯向{side}偏移 {line.entry_offset:.3f} m，"
+                f"出弯向{side}偏移 {line.exit_offset:.3f} m。")
+    else:
+        note = "靠外侧行驶受限，当前走线采用进出口中心线。"
+    metrics.update(trajectory_mode=ra.trajectory_mode, trajectory_note=note,
+                   entry_offset=line.entry_offset, exit_offset=line.exit_offset,
+                   trajectory_corner=line.corner)
+
+
+def _line_trials(lines, radii, probes):
+    """先选外侧切线，在可用空间内优先大半径，最后保留原中心线候选。"""
+    for group in (radii, probes):
+        group = tuple(group)
+        for subset in (lines[:-1], lines[-1:]):
+            for radius in group:
+                for line in subset:
+                    yield radius, line
+
+
+def _simulate_right_angle(bundle, turn_deg, r_path, corner_xy, max_step, extension=0.0, *, line=None):
     """按给定走行半径 r_path 生成直角弯扫掠帧（道路几何由调用方给定）。
 
-    走行圆弧与两条直道中心线**相切**：圆心 = 角点 − (r, r)，自切点
-    (Px, Py−r) 起转、到 (Px−r, Py) 出弯——这是"车辆始终贴着本车道中心线"
-    的标准走法，半径 r 由驾驶员在路口内选择（见 `_ra_radius_candidates`）。
+    走行圆弧与选定的进出口走线相切。未指定走线时沿两条道路中心线。
 
     液压轴线挂车与机械挂车走两套口径（见 §6 / §7）：
       - 液压：板车全轮强制转向绕角心做**刚体圆周**，R_o/R_i 由板车+货物包络解析量测，
@@ -1280,9 +1340,10 @@ def _simulate_right_angle(bundle, turn_deg, r_path, corner_xy, max_step, extensi
       - 机械：按铰接单车模型推进，包络含牵引车。
     """
     kin = TractorTrailerKinematics(bundle)
-    cx, cy = _ra_turn_center(corner_xy, r_path, turn_deg)
-    approach = _STRAIGHT + extension
-    exit_straight = _departure_length(bundle) + extension
+    line = line or _IntersectionLine(corner_xy)
+    cx, cy = _ra_turn_center(line.corner, r_path, turn_deg)
+    approach = _STRAIGHT + extension + line.approach
+    exit_straight = _departure_length(bundle) + extension + line.departure
     turn_frames = []
 
     if _is_hydraulic(bundle):
@@ -1336,9 +1397,9 @@ def _ra_turn_center(corner_xy, radius, turn_deg):
     return corner_xy[0] - radius, corner_xy[1] - radius * math.tan(math.radians(turn_deg) / 2)
 
 
-def _ra_candidate_sweep(bundle, turn_deg, road, corner, radius, extension, cad_geometry=None):
+def _ra_candidate_sweep(bundle, turn_deg, road, corner, radius, extension, cad_geometry=None, *, line=None):
     def evaluate(step):
-        frames, turn_frames = _simulate_right_angle(bundle, turn_deg, radius, corner, step, extension)
+        frames, turn_frames = _simulate_right_angle(bundle, turn_deg, radius, corner, step, extension, line=line)
         margins = _sampling_margins(bundle, radius, turn_deg, turn_frames, step)
         split = _swept_inside_road(frames, road, margins=margins)
         split["margins"] = margins
@@ -1374,14 +1435,13 @@ def _ra_candidate_sweep(bundle, turn_deg, road, corner, radius, extension, cad_g
     return radius, frames, split, step, turn_frames
 
 
-def _ra_best_radius(bundle, turn_deg, road_poly, corner_xy, cands, width_limit, extra_width):
-    """Try width-eligible tracks from largest radius down, evaluating each sweep once."""
+def _ra_best_radius(bundle, turn_deg, road_poly, corner_xy, cands, width_limit, extra_width, sigma):
+    """用固定路口与实测边界校核每一条平移后的切线与转弯圆弧。"""
     obstacles = bundle.road.obstacles
     metrics = {"corner_point": corner_xy, "turn_direction": bundle.road.right_angle.turn_direction}
     boundary = bundle.road.cad_boundary
     cad_geometry = _cad_road_geometry(boundary, metrics) if boundary is not None else None
-    width_cache = {}
-    trials = {}
+    lines = _intersection_lines(bundle, corner_xy, turn_deg, sigma)
     body_w = max(bundle.trailer.width, bundle.cargo.width)
     tested = blocked = 0
     coarse = set(cands)
@@ -1389,15 +1449,13 @@ def _ra_best_radius(bundle, turn_deg, road_poly, corner_xy, cands, width_limit, 
     obstructed = None
     cad_rejected = None
 
-    def trial_at(radius):
-        if radius in trials:
-            return trials[radius]
+    def trial_at(radius, line):
         # Keep the entry and exit stations fixed with obstacles or a measured road.
         extension = ((cands[-1] - radius) * math.tan(math.radians(turn_deg) / 2)
                      if obstacles or cad_geometry is not None else 0.0)
-        trial = _ra_candidate_sweep(bundle, turn_deg, road_poly, corner_xy, radius, extension, cad_geometry)
-        if radius in coarse:
-            trials[radius] = trial
+        trial = _ra_candidate_sweep(bundle, turn_deg, road_poly, corner_xy, radius, extension,
+                                    cad_geometry, line=line)
+        trial[2]["line"] = line
         return trial
 
     def finished(trial, obstacle_search=None, *, found=False):
@@ -1405,15 +1463,24 @@ def _ra_best_radius(bundle, turn_deg, road_poly, corner_xy, cands, width_limit, 
         return trial, obstacle_search
 
     probes = radius_gap_probes(cands) if obstacles or cad_geometry is not None else ()
-    for radius in chain(reversed(cands), probes):
-        outer, inner = _steady_sweep_radii(bundle, radius)
-        required = max(body_w, outer - inner + extra_width)
-        width_cache[radius] = required
+    best = None
+    widths = {}
+    for radius, line in _line_trials(lines, reversed(cands), probes):
+        # 走线平移不改变稳态半径或所需宽度。
+        if radius not in widths:
+            outer, inner = _steady_sweep_radii(bundle, radius)
+            widths[radius] = max(body_w, outer - inner + extra_width), inner
+        required, inner = widths[radius]
         if required > width_limit + _TOL:
             continue
-        trial = trial_at(radius)
+        trial = trial_at(radius, line)
         refined += int(radius not in coarse)
         _, frames, split, _, turn_frames = trial
+        if radius in coarse:
+            area = max(split["vehicle_outside"], split["cargo_outside"])
+            score = (float("inf") if split["error"] else area, required - width_limit)
+            if best is None or score < best[0]:
+                best = (score, trial)
         if not (split["vehicle_ok"] and split["cargo_ok"]):
             continue
         if cad_geometry is not None and not split["cad_road"].ok:
@@ -1439,12 +1506,14 @@ def _ra_best_radius(bundle, turn_deg, road_poly, corner_xy, cands, width_limit, 
     if cad_rejected is not None:
         return finished(cad_rejected, (tested, blocked, False) if obstacles else None)
 
-    best = None
     for radius in reversed(cands):
-        trial = trial_at(radius)
+        required, _ = widths[radius]
+        if required <= width_limit + _TOL:
+            continue
+        trial = trial_at(radius, lines[0])
         split = trial[2]
         area = max(split["vehicle_outside"], split["cargo_outside"])
-        shortage = (width_cache[radius] - width_limit
+        shortage = (required - width_limit
                     if split["vehicle_ok"] and split["cargo_ok"] else float("inf"))
         score = (float("inf") if split["error"] else area, shortage)
         if best is None or score < best[0]:
@@ -1685,7 +1754,7 @@ def run_right_angle_scene(bundle: InputBundle, *, with_playback_clearance=True) 
 
     # —— 路口几何（与车辆走行半径无关）——
     # 角点尺度 P 只决定 L 形的大小与图上标注位置；入口/出口宽度、内角半径才是
-    # 路口本身。走行半径 r 在候选集中按"能过就取最平缓"挑选（见 _ra_best_radius）。
+    # 路口本身。走行半径 r 在所选走线模式内优先取较大值（见 _ra_best_radius）。
     corner_xy = (max(entry_w, exit_w) + 4.0, max(entry_w, exit_w) + 4.0)
     cands = _ra_radius_candidates(bundle, entry_w, exit_w, corner_xy)
     # 直道外延须罩住"最平缓候选弧"的起转点与整车（r 大时起转点会退到路口之外）
@@ -1694,6 +1763,11 @@ def run_right_angle_scene(bundle: InputBundle, *, with_playback_clearance=True) 
         body_len = max(body_len, bundle.tractor.length)
     tangent_distance = cands[-1] * math.tan(math.radians(turn_deg) / 2)
     tail = max(_ROAD_STRAIGHT, tangent_distance + max(_STRAIGHT + body_len, _departure_length(bundle)) + 3.0)
+    if hydraulic:
+        # 预留出弯直道以完整显示车头，液压车的扫掠校核范围仍为车板及货物。
+        coupling = bundle.trailer.coupling_length or bundle.tractor.drawbar_length or 2.0
+        front = bundle.trailer.length / 2 + coupling + bundle.tractor.length
+        tail = max(tail, tangent_distance + _departure_length(bundle) + front + 3.0)
     road_poly = _road_right_angle(corner_xy, entry_w, exit_w, turn_deg,
                                   straight=tail, corner_radius=ra.corner_radius)
     measurement_road = _road_right_angle(
@@ -1701,9 +1775,10 @@ def run_right_angle_scene(bundle: InputBundle, *, with_playback_clearance=True) 
         straight=max(tail, _playback_road_length(bundle, max(entry_w, exit_w), tangent_distance)))
     (r_path, vgeoms, split, sweep_step, turn_frames), obstacle_search = _ra_best_radius(
         bundle, turn_deg, measurement_road if road.obstacles or road.cad_boundary else road_poly,
-        corner_xy, cands, width_limit, deltaW2)
+        corner_xy, cands, width_limit, deltaW2, sigma)
     # —— 在选定半径下量测扫掠带 ——
-    center = _ra_turn_center(corner_xy, r_path, turn_deg)
+    line = split["line"]
+    center = _ra_turn_center(line.corner, r_path, turn_deg)
     if hydraulic:
         vgeoms = attach_hydraulic_towing(bundle, vgeoms, center, turn_frames)
     r_o, r_i = _steady_sweep_radii(bundle, r_path)
@@ -1794,6 +1869,7 @@ def run_right_angle_scene(bundle: InputBundle, *, with_playback_clearance=True) 
         "split_cargo_ok": split["cargo_ok"],
         "split_error": split["error"],
     }
+    _record_intersection_line(res.metrics, ra, line)
     res.pass_ok = pass_ok
     # 扫空量测口径说明行：液压仅板车（B.1.2 条文说明），机械含牵引车（B.1.1）
     if steering is not None:
@@ -1852,6 +1928,7 @@ def run_right_angle_scene(bundle: InputBundle, *, with_playback_clearance=True) 
     res.verdict_lines = _vehicle_cargo_lines(bundle) + [
         "【弯道参数】",
         f"弯道类型：平面交叉{ra.turn_direction}",
+        res.metrics["trajectory_note"],
         f"入口宽度 W<sub>en</sub> = {entry_w:.2f} m；出口宽度 W<sub>turn</sub> = {exit_w:.2f} m；"
         f"交角 {turn_deg:.0f}°；内角半径 r<sub>c</sub> = {ra.corner_radius:.2f} m",
         *((f"平面交叉物理区可通行宽度 W<sub>section</sub> = {W_section:.2f} m；"
@@ -1859,8 +1936,8 @@ def run_right_angle_scene(bundle: InputBundle, *, with_playback_clearance=True) 
         f"横向预留空间 σ = {sigma:g} m",
         "【轨迹与扫掠量测】",
         *swept_scope_lines,
-        f"走行半径寻优：在 [{cands[0]:.2f}, {cands[-1]:.2f}] m 内初选 {len(cands)} 条"
-        f"候选弧，选用 r = {r_path:.3f} m（最大单体越界面积 "
+        f"走行半径寻优：在 [{cands[0]:.2f}, {cands[-1]:.2f}] m 内初选 {len(cands)} 个"
+        f"半径，选用 r = {r_path:.3f} m（最大单体越界面积 "
         f"{res.metrics['overrun_best']:.3f} m²）",
         f"扫掠采样间距上限 {sweep_step:.3f} m，工程数值容差："
         f"越界面积 {_SWEPT_OVERRUN_TOL:.2f} m²、侵入深度 {_SWEPT_DEPTH_TOL:.2f} m。",

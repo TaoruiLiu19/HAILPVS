@@ -24,7 +24,7 @@ from ..core.mechanical_wheels import mechanical_axles
 from ..core.passability import SweepScenarioResult
 from .plot_geometry import (
     display_tractor, hydraulic_axle_plan_geometry, mechanical_trailer_plan_geometry, polygon_patches,
-    semitrailer_kingpin, spaced_vehicle_frames, towing_size_label, turn_selection_label,
+    semitrailer_kingpin, spaced_vehicle_frames, towing_size_label, trajectory_label, turn_selection_label,
     vehicle_footprint, wheel_direction_segment,
 )
 from .summary import HYDRAULIC_SCOPE, arc_sweep_warning, cad_summary, clearance_color, clearance_summary, depth_value
@@ -262,7 +262,8 @@ def _band_angle_avoiding(frames, center, r_in, r_out, turn_deg, label_pad=3.0):
     from shapely.geometry import LineString
     from shapely.ops import unary_union
 
-    veh = unary_union([vehicle_footprint(frame) for frame in frames]).buffer(.15)
+    # 标注同时避让图示牵引机构和用于校核的车货包络。
+    veh = unary_union([part for frame in frames for part in (vehicle_footprint(frame), frame[2])]).buffer(.15)
     cx, cy = center
     mid = float(turn_deg) * 0.5
     free = []
@@ -552,6 +553,8 @@ def _build_classic(res: SweepScenarioResult, figsize):
     # Layer 5: 检验结论 + 图例（左下角）
     vc = verdict_color(res.verdict)
     info_lines = [f"检验结论：{res.verdict}" + (f"（{direction}）" if direction else "")]
+    if selection := trajectory_label(metrics, scene):
+        info_lines.append(selection)
     if res.hydraulic:
         info_lines.append(f"液压{metrics.get('coupling_mode', '')} · {HYDRAULIC_SCOPE}")
     if scene == "arc":
@@ -651,10 +654,10 @@ def _build_classic(res: SweepScenarioResult, figsize):
     if scene == "arc":
         handles.append(Line2D([0], [0], color=ROAD_COLOR, lw=1.2,
                               label=f"道路内 / 外缘半径 {road_inner:.2f} / {road_outer:.2f} m"))
-        handles.append(Line2D([0], [0], color="#667b90", ls=":", label="道路中心线"))
     else:
         handles.append(Line2D([0], [0], color=DIM_COLOR, lw=0.9, ls=(0, (6, 2)),
                               label="交角 / 内角半径 构造线"))
+    handles.append(Line2D([0], [0], color="#667b90", ls=":", label="道路中心线"))
     handles += [
         Line2D([0], [0], color=CENTER_COLOR, ls='none', marker='+', markersize=8,
                label="转弯圆心（车辆绕其转弯）"),
@@ -706,16 +709,24 @@ _OV_FONT = "Microsoft YaHei"
 
 
 def _draw_road_centerline(ax, res):
-    if res.scene != "arc":
-        return
     m = res.metrics
-    radius = m["r_centerline"]
-    cx, cy = m["turn_center"]
+    if res.scene != "arc" and (not res.travel_path or "corner_point" not in m):
+        return
     angle = math.radians(m["turn_deg"])
-    points = [(cx + radius, cy - 6)]
-    points += [(cx + radius * math.cos(angle * i / 100),
-                cy + radius * math.sin(angle * i / 100)) for i in range(101)]
-    points.append((points[-1][0] - 6 * math.sin(angle), points[-1][1] + 6 * math.cos(angle)))
+    if res.scene == "arc":
+        radius = m["r_centerline"]
+        cx, cy = m["turn_center"]
+        points = [(cx + radius, cy - 6)]
+        points += [(cx + radius * math.cos(angle * i / 100),
+                    cy + radius * math.sin(angle * i / 100)) for i in range(101)]
+        points.append((points[-1][0] - 6 * math.sin(angle), points[-1][1] + 6 * math.cos(angle)))
+    else:
+        px, py = m["corner_point"]
+        # 把走线两端投影到原道路中心线，偏移量变化时参照线保持在路中。
+        dx, dy = -math.sin(angle), math.cos(angle)
+        x, y = res.travel_path[-1]
+        distance = (x - px) * dx + (y - py) * dy
+        points = [(px, res.travel_path[0][1]), (px, py), (px + dx * distance, py + dy * distance)]
     ax.plot(*zip(*points), color="#667b90", lw=.85, ls=":", zorder=3)
 
 
@@ -1004,8 +1015,7 @@ def build_playback_figure(res, figsize=(12, 9), *, include_scale=True):
             handles.append(deck_path)
     _draw_travel_direction(ax, res)
     _draw_road_centerline(ax, res)
-    if res.scene == "arc":
-        handles.append(Line2D([0], [0], color="#667b90", ls=":", label="道路中心线"))
+    handles.append(Line2D([0], [0], color="#667b90", ls=":", label="道路中心线"))
 
     heads = [f[6] for f in res.playback_frames if len(f) > 6]
     x0, x1, y0, y1 = _extents(res.road, res.swept, *heads)

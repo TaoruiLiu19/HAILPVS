@@ -262,6 +262,20 @@ def towing_size_label(metrics):
     return f"车头总长 {metrics['tractor_length']:.2f} m · {connector} {metrics['drawbar_length']:.2f} m"
 
 
+def trajectory_label(metrics, scene):
+    if scene == "arc" and "trajectory_offset" in metrics:
+        offset = metrics["trajectory_offset"]
+        if abs(offset) < 1e-9:
+            return "居中走线"
+        return f"{'外移' if offset > 0 else '内移'} {abs(offset):.3f} m"
+    if scene == "right_angle" and "entry_offset" in metrics:
+        entry, exit_ = metrics["entry_offset"], metrics["exit_offset"]
+        if entry or exit_:
+            return f"进出弯外移 {entry:.3f} / {exit_:.3f} m"
+        return "居中行驶" if metrics["trajectory_mode"] == "center" else "回退居中"
+    return ""
+
+
 def turn_selection_label(metrics, scene):
     if metrics.get("radius_refinement_selected"):
         radius = metrics.get("R_path", metrics.get("r_path"))
@@ -269,12 +283,7 @@ def turn_selection_label(metrics, scene):
     band = metrics.get("steady_radius_band")
     if band is not None:
         return f"净空半径区间 {band[0]:.3f}–{band[1]:.3f} m"
-    if scene == "arc":
-        offset = metrics["trajectory_offset"]
-        if abs(offset) < 1e-9:
-            return "居中走线"
-        return f"{'外移' if offset > 0 else '内移'} {abs(offset):.3f} m"
-    return ""
+    return trajectory_label(metrics, scene)
 
 
 def polygon_patches(geometry, **style):
