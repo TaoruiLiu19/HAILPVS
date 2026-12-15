@@ -11,6 +11,8 @@ from app.model.project import load_model
 from app.rendering.sweep_dxf import build_sweep_dxf
 from app.ui import main_window
 
+LEGACY_OBSTACLES = Path(__file__).parent / "fixtures" / "legacy_obstacles"
+
 
 def test_non_object_model_rejected(tmp_path):
     path = tmp_path / "invalid.model"
@@ -393,7 +395,7 @@ def test_example_menu_loads_all_expected_bend_cases(monkeypatch, tmp_path):
     window = main_window.MainWindow()
     expected = {
         1: ("arc", False, "不通过", "inner_clearance_ok", False),
-        2: ("arc", False, "通过", "vert_clearance_ok", True),
+        2: ("arc", False, "通过", "vertical_clearance_gap", None),
         3: ("arc", False, "通过", "outer_clearance_ok", True),
         4: ("right_angle", False, "待核实", "direction_width_ok", True),
         5: ("arc", True, "通过", "steering_ok", True),
@@ -402,13 +404,8 @@ def test_example_menu_loads_all_expected_bend_cases(monkeypatch, tmp_path):
         8: ("arc", False, "通过", "steering_ok", True),
         9: ("arc", False, "不通过", "steering_ok", False),
         10: ("right_angle", False, "通过", "turn_direction", "右转"),
-        11: ("right_angle", False, "不通过", "split_cargo_ok", True),
-        12: ("arc", False, "通过", "obstacle_search_found", True),
-        13: ("right_angle", False, "通过", "obstacle_search_found", True),
-        14: ("right_angle", False, "不通过", "obstacle_search_found", False),
         15: ("right_angle", False, "不通过", "split_cargo_ok", True),
         16: ("right_angle", False, "通过", "split_cargo_ok", True),
-        17: ("arc", False, "不通过", "transition_road_ok", True),
         18: ("right_angle", True, "通过", "steering_ok", True),
         19: ("arc", True, "不通过", "transition_road_ok", True),
         20: ("arc", False, "通过", "transition_road_ok", True),
@@ -431,11 +428,13 @@ def test_example_menu_loads_all_expected_bend_cases(monkeypatch, tmp_path):
             assert Path(action.data()).stem in window.model_label.toolTip()
             number = int(action.data().partition("_")[0][2:])
             scene, hydraulic, verdict, key, value = expected[number]
+            assert not window.road_obstacles
+            assert window.collect_bundle().road.vertical_clearance_mode != "obstacle"
             result = run_scene(window.collect_bundle())
             assert (result.scene, result.hydraulic, result.verdict) == (scene, hydraulic, verdict)
             assert result.metrics[key] == value
             assert result.playback_frames
-            assert result.full_trailer == (number in (8, 9, 10, 11, 13, 14, 15, 16, 23))
+            assert result.full_trailer == (number in (8, 9, 10, 15, 16, 23))
             if number == 22:
                 from app.core.passability import _arc_radius_grid
 
@@ -482,7 +481,7 @@ def test_example_menu_loads_all_expected_bend_cases(monkeypatch, tmp_path):
                 assert pin.x == pytest.approx(22.) and pin.y < 0
                 deck = layout.query('LWPOLYLINE[layer=="DECK"]')[0]
                 assert max(y for _, y in deck.get_points("xy")) - pin.y == pytest.approx(.9144)
-            if number in (2, 5, 10, 14, 16):
+            if number in (2, 5, 10, 16):
                 drawing = build_sweep_dxf(result)
                 assert not drawing.audit().errors
                 layers = {entity.dxf.layer for entity in drawing.modelspace()}
@@ -493,27 +492,11 @@ def test_example_menu_loads_all_expected_bend_cases(monkeypatch, tmp_path):
                 else:
                     assert {"TRACTOR", "DECK_PATH", "ARTICULATION"} <= layers
                     assert ("TOWING_LINK" in layers) == result.full_trailer
-                if number == 14:
-                    assert {"OBSTACLES", "OBSTACLE_CLEARANCE", "CONTACT_POINTS"} <= layers
+                assert {"OBSTACLES", "OBSTACLE_CLEARANCE", "CONTACT_POINTS"}.isdisjoint(layers)
                 if number == 16:
                     assert "ROAD_DXF" in layers
                     note = 'TEXT[layer=="NOTES"]'
                     assert any("18.100 m" in e.dxf.text for e in drawing.modelspace().query(note))
-            if number == 11:
-                assert result.obstacle_checks[0].contact.body == "货物"
-                assert result.obstacle_checks[0].contact.frame > 0
-                assert result.obstacle_checks[1].contact is None
-                assert result.metrics["obstacle_search_tested"] == result.metrics["obstacle_search_blocked"] > 1
-            if number in (12, 13):
-                assert result.metrics["obstacle_search_blocked"] >= 1
-                assert not any(check.contact for check in result.obstacle_checks)
-                expected_radius = 27.75 if number == 12 else 18.10
-                assert result.metrics.get("R_path", result.metrics.get("r_path")) == pytest.approx(
-                    expected_radius, abs=.01)
-            if number == 14:
-                assert result.obstacle_checks[0].contact is None
-                assert result.obstacle_checks[1].contact.body == "货物"
-                assert result.obstacle_checks[1].padding == pytest.approx(.005)
             if number == 15:
                 assert result.metrics["r_path"] == pytest.approx(20)
                 assert result.cad_road.cargo_outside.area == pytest.approx(.374, abs=.002)
@@ -521,37 +504,6 @@ def test_example_menu_loads_all_expected_bend_cases(monkeypatch, tmp_path):
             if number == 16:
                 assert result.metrics["r_path"] == pytest.approx(18.10, abs=.01)
                 assert result.cad_road.ok
-            if number == 17:
-                assert not window.edits["tr_length"].isHidden()
-                assert window.collect_bundle().tractor.rear_overhang == 1.4
-                check, = result.obstacle_checks
-                assert check.contact.body == "牵引车" and check.contact.touches_footprint
-                assert result.metrics["R_path"] == pytest.approx(24.5)
-                assert any("前悬 1.600 m" in line for line in result.verdict_lines)
-
-                layout = build_sweep_dxf(result).modelspace()
-                body, *_ = layout.query('LWPOLYLINE[layer=="TRACTOR"]')
-                x, y = result.vehicle_frames[0][:2]
-                coords = body.get_points("xy")
-                assert [min(p[1] for p in coords), max(p[1] for p in coords)] == pytest.approx([y - 1.4, y + 5.6])
-                assert [min(p[0] for p in coords), max(p[0] for p in coords)] == pytest.approx([x - 1.25, x + 1.25])
-                left, right = layout.query('LWPOLYLINE[layer=="WHEEL_TRACK_SEMI_REAR"]')
-                for a, b, frame in zip(left.get_points("xy"), right.get_points("xy"),
-                                       result.playback_frames, strict=True):
-                    assert tuple((p + q) / 2 for p, q in zip(a, b)) == pytest.approx(frame[5]["trailer_effective_axle"])
-
-                serialized = window.pack_model_data()
-                window.unpack_model_data(serialized)
-                assert window.collect_bundle().tractor.rear_overhang == 1.4
-                window.edits["tr_length"].clear()
-                with pytest.raises(ValueError, match="车头总长"):
-                    window.collect_bundle()
-                window.edits["tr_rear_overhang"].clear()
-                assert window.edits["tr_length"].isHidden()
-                baseline = run_scene(window.collect_bundle())
-                assert baseline.pass_ok and baseline.obstacle_checks[0].contact is None
-                assert baseline.obstacle_checks[0].distance_m == pytest.approx(.248, abs=.002)
-                window.unpack_model_data(serialized)
             if number == 19:
                 from shapely.geometry import Polygon
                 from app.model.cad_obstacles import extract_cad_layer, open_cad_obstacles
@@ -564,6 +516,85 @@ def test_example_menu_loads_all_expected_bend_cases(monkeypatch, tmp_path):
                 drawing = open_cad_obstacles(EXAMPLE_ROOT / "docs" / "example-cad-depth-notch.dxf")
                 boundary, = extract_cad_layer(drawing, "ENTRY_NOTCH", drawing.declared_scale)
                 assert Polygon(boundary.vertices).equals(check.boundary)
+    finally:
+        window.close()
+        app.processEvents()
+
+
+@pytest.mark.parametrize("name, scene, verdict", [
+    ("cargo_contact", "right_angle", "不通过"),
+    ("arc_avoidance", "arc", "通过"),
+    ("turn_avoidance", "right_angle", "通过"),
+    ("cad_contact", "right_angle", "不通过"),
+    ("tractor_contact", "arc", "不通过"),
+])
+def test_legacy_obstacle_models(monkeypatch, tmp_path, name, scene, verdict):
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    monkeypatch.setattr(main_window, "QSettings", lambda *_: QSettings(
+        str(tmp_path / "legacy.ini"), QSettings.IniFormat))
+    app = QApplication.instance() or QApplication([])
+    window = main_window.MainWindow()
+    try:
+        window.unpack_model_data(load_model(LEGACY_OBSTACLES / f"{name}.model"))
+        result = run_scene(window.collect_bundle())
+        assert (result.scene, result.hydraulic, result.verdict) == (scene, False, verdict)
+        assert result.full_trailer == (scene == "right_angle")
+        assert result.playback_frames and result.obstacle_checks
+        if name == "cargo_contact":
+            assert result.metrics["split_cargo_ok"]
+            assert result.obstacle_checks[0].contact.body == "货物"
+            assert result.obstacle_checks[0].contact.frame > 0
+            assert result.obstacle_checks[1].contact is None
+            assert result.metrics["obstacle_search_tested"] == result.metrics["obstacle_search_blocked"] > 1
+        if name in ("arc_avoidance", "turn_avoidance"):
+            assert result.metrics["obstacle_search_found"]
+            assert result.metrics["obstacle_search_blocked"] >= 1
+            assert not any(check.contact for check in result.obstacle_checks)
+            expected_radius = 27.75 if name == "arc_avoidance" else 18.10
+            assert result.metrics.get("R_path", result.metrics.get("r_path")) == pytest.approx(
+                expected_radius, abs=.01)
+        if name == "cad_contact":
+            assert not result.metrics["obstacle_search_found"]
+            drawing = build_sweep_dxf(result)
+            assert not drawing.audit().errors
+            layers = {entity.dxf.layer for entity in drawing.modelspace()}
+            assert {"OBSTACLES", "OBSTACLE_CLEARANCE", "CONTACT_POINTS", "TRACTOR", "TOWING_LINK",
+                    "DECK", "CARGO", "SWEEP", "TRAVEL_PATH", "DECK_PATH", "ARTICULATION"} <= layers
+            assert result.obstacle_checks[0].contact is None
+            assert result.obstacle_checks[1].contact.body == "货物"
+            assert result.obstacle_checks[1].padding == pytest.approx(.005)
+        if name == "tractor_contact":
+            assert result.metrics["transition_road_ok"]
+            assert not window.edits["tr_length"].isHidden()
+            assert window.collect_bundle().tractor.rear_overhang == 1.4
+            check, = result.obstacle_checks
+            assert check.contact.body == "牵引车" and check.contact.touches_footprint
+            assert result.metrics["R_path"] == pytest.approx(24.5)
+            assert any("前悬 1.600 m" in line for line in result.verdict_lines)
+
+            layout = build_sweep_dxf(result).modelspace()
+            body, *_ = layout.query('LWPOLYLINE[layer=="TRACTOR"]')
+            x, y = result.vehicle_frames[0][:2]
+            coords = body.get_points("xy")
+            assert [min(p[1] for p in coords), max(p[1] for p in coords)] == pytest.approx([y - 1.4, y + 5.6])
+            assert [min(p[0] for p in coords), max(p[0] for p in coords)] == pytest.approx([x - 1.25, x + 1.25])
+            left, right = layout.query('LWPOLYLINE[layer=="WHEEL_TRACK_SEMI_REAR"]')
+            for a, b, frame in zip(left.get_points("xy"), right.get_points("xy"),
+                                   result.playback_frames, strict=True):
+                assert tuple((p + q) / 2 for p, q in zip(a, b)) == pytest.approx(frame[5]["trailer_effective_axle"])
+
+            serialized = window.pack_model_data()
+            window.unpack_model_data(serialized)
+            assert window.collect_bundle().tractor.rear_overhang == 1.4
+            window.edits["tr_length"].clear()
+            with pytest.raises(ValueError, match="车头总长"):
+                window.collect_bundle()
+            window.edits["tr_rear_overhang"].clear()
+            assert window.edits["tr_length"].isHidden()
+            baseline = run_scene(window.collect_bundle())
+            assert baseline.pass_ok and baseline.obstacle_checks[0].contact is None
+            assert baseline.obstacle_checks[0].distance_m == pytest.approx(.248, abs=.002)
+            window.unpack_model_data(serialized)
     finally:
         window.close()
         app.processEvents()
@@ -673,8 +704,7 @@ def test_saved_road_obstacles_roundtrip_and_contact_replay(monkeypatch, tmp_path
     app = QApplication.instance() or QApplication([])
     window = main_window.MainWindow()
     try:
-        fixture = next(EXAMPLE_ROOT.glob("示例11_*.model"))
-        window.action_example(fixture.name)
+        window.unpack_model_data(load_model(LEGACY_OBSTACLES / "cargo_contact.model"))
         assert len(window.road_obstacles) == 2
         window.run_calc()
         result = window.cur_result
@@ -844,7 +874,7 @@ def test_cad_import_keeps_polygon_when_editing_clearance_and_reopening(monkeypat
     try:
         baseline = next(EXAMPLE_ROOT.glob("示例10_*.model"))
         window.action_example(baseline.name)
-        dxf = EXAMPLE_ROOT / "docs" / "example-cad-obstacles.dxf"
+        dxf = LEGACY_OBSTACLES / "example-cad-obstacles.dxf"
         monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *_: (str(dxf), ""))
 
         def choose_layer(dialog):
@@ -1291,7 +1321,8 @@ def test_input_change_and_failed_render_cannot_reuse_old_result(monkeypatch, tmp
     monkeypatch.setattr(QMessageBox, "warning", lambda *args: None)
     try:
         window.show()
-        window.unpack_model_data(load_model(example))
+        window.unpack_model_data(dict(load_model(example), vertical_clearance_mode="obstacle",
+                                      clearance_structure_type="上跨桥", vertical_clearance=4.35))
         window.run_calc()
         original = window.cur_result
         assert original.user_meta["c_height"] == "3.0"

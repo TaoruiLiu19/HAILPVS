@@ -98,7 +98,8 @@ def test_summary_handles_independent_boundaries_and_incomplete_sweep(scenario):
     ("", "待核实", "待核实"),
 ])
 def test_clearance_conditions_across_outputs(height, verdict, status, scenario, monkeypatch):
-    result = scenario(2, tr_height=height, vertical_clearance="4.275")
+    result = scenario(2, tr_height=height, vertical_clearance="4.275",
+                      vertical_clearance_mode="obstacle", clearance_structure_type="上跨桥")
     assert result.verdict == verdict
     assert intrusion_summary(result)[0] == "最小稳态净空"
     assert split_verdict_segments(verdict) == [(verdict, COLOR_WARNING)]

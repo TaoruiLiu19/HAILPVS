@@ -348,6 +348,44 @@ def test_arc_summary_shows_actual_lookup_instead_of_comparing_geometric_width():
         plt.close(fig)
 
 
+@pytest.mark.parametrize("direction", ["左转", "右转"])
+@pytest.mark.parametrize("mode", ["auto", "center"])
+def test_right_angle_draws_actual_path_separately_from_road_center(direction, mode):
+    import matplotlib.pyplot as plt
+    from app.rendering.sweep_view import build_figure
+
+    bundle = _right_angle_bundle()
+    bundle.road.right_angle.turn_direction = direction
+    bundle.road.right_angle.trajectory_mode = mode
+    result = run_scene(bundle)
+    for style in ("classic", "playback", "3d"):
+        fig, ax = build_figure(result, style=style)
+        try:
+            path, = [ln for ln in ax.lines if ln.get_gid() == "travel-path"]
+            xs, ys = path.get_data_3d()[:2] if style == "3d" else path.get_data()
+            assert list(zip(xs, ys)) == result.travel_path
+            assert bool(ax.xaxis_inverted()) == (direction == "右转")
+            if style == "3d":
+                continue
+            center, = [ln for ln in ax.lines if ln.get_gid() == "road-centerline"]
+            assert path.get_color() != center.get_color()
+            assert path.get_linewidth() > center.get_linewidth()
+            assert path.get_zorder() > center.get_zorder()
+            assert path.get_linestyle() == "-" and center.get_linestyle() == ":"
+            # 在屏幕坐标中验证镜像后的入口方向，以及出弯时与路中线的间距。
+            transform = ax.transData.transform
+            start = transform(result.travel_path[0]) - transform(center.get_xydata()[0])
+            end = transform(result.travel_path[-1]) - transform(center.get_xydata()[-1])
+            if mode == "center":
+                assert start == pytest.approx((0, 0), abs=1e-8)
+                assert end == pytest.approx((0, 0), abs=1e-8)
+            else:
+                assert (start[0] > 0 if direction == "左转" else start[0] < 0)
+                assert end[1] > 0
+        finally:
+            plt.close(fig)
+
+
 def test_right_angle_plot_marks_the_checked_overrun():
     import matplotlib.pyplot as plt
     from matplotlib.patches import PathPatch
