@@ -23,8 +23,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 APP_NAME = "大件运输弯道通过性检验系统"
-BUILD = ROOT / "build_portable_v3"
-DIST = ROOT / "dist_portable_v3"
+BUILD = ROOT / "build_portable_v4"
+DIST = ROOT / "dist_portable_v4"
 PORTABLE = DIST / APP_NAME
 SPEC = ROOT / "HAILPVS_portable.spec"
 ZIP = DIST / "HAILPVS_绿色版.zip"
