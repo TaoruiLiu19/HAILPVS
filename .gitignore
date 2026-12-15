@@ -29,3 +29,9 @@ _verify_ra.py
 # IDE
 .idea/
 .vscode/
+
+# PyInstaller 打包产物（体积大，不入库；用 build_portable.py 可重建）
+build*/
+dist/
+dist_portable*/
+*.spec
