@@ -25,7 +25,7 @@ from ..core.passability import SweepScenarioResult
 from .plot_geometry import (
     display_tractor, hydraulic_axle_plan_geometry, mechanical_trailer_plan_geometry, polygon_patches,
     semitrailer_kingpin, spaced_vehicle_frames, towing_size_label, trajectory_label, turn_selection_label,
-    vehicle_footprint, wheel_direction_segment,
+    TRAVEL_PATH_COLOR, travel_path_legend, vehicle_footprint, wheel_direction_segment,
 )
 from .summary import HYDRAULIC_SCOPE, arc_sweep_warning, cad_summary, clearance_color, clearance_summary, depth_value
 from .sweep_3d import build_3d_figure
@@ -39,6 +39,7 @@ SWEPT_COLOR = "#4d8dd0"       # 扫掠包络（整车占道范围）：蓝色细
 SWEPT_ARC_COLOR = "#90959a"   # 扫掠曲线（R_o / R_i 两条半径圆弧）：灰色，区别于标注线
 DIM_COLOR = "#0d47a1"         # 尺寸/半径/交角等所有标注线统一色：深蓝色（区别于曲线，避开红色）
 CENTER_COLOR = "#e02020"      # 关键参考点：红色十字
+ROAD_CENTER_COLOR = "#8995a1"
 TEXT_COLOR = "#0d47a1"        # 标注文字：与标注线同色（深蓝）
 SPINE_COLOR = "#b8c0c8"       # 坐标轴细线：浅灰
 AXLE_COLOR = "#7b3fe4"        # 液压车轴段/转向轮：紫色（区别于机械车黑色轮廓）
@@ -657,7 +658,9 @@ def _build_classic(res: SweepScenarioResult, figsize):
     else:
         handles.append(Line2D([0], [0], color=DIM_COLOR, lw=0.9, ls=(0, (6, 2)),
                               label="交角 / 内角半径 构造线"))
-    handles.append(Line2D([0], [0], color="#667b90", ls=":", label="道路中心线"))
+    handles.append(Line2D([0], [0], color=ROAD_CENTER_COLOR, ls=":", label="道路中心线"))
+    if len(res.travel_path) > 1:
+        handles.append(travel_path_legend(res))
     handles += [
         Line2D([0], [0], color=CENTER_COLOR, ls='none', marker='+', markersize=8,
                label="转弯圆心（车辆绕其转弯）"),
@@ -694,6 +697,7 @@ def _build_classic(res: SweepScenarioResult, figsize):
     ax.set_xlabel("X (m)", fontsize=10, color="#666666")
     ax.set_ylabel("Y (m)", fontsize=10, color="#666666")
     _draw_road_centerline(ax, res)
+    _draw_travel_direction(ax, res)
     return fig, ax
 
 
@@ -727,7 +731,8 @@ def _draw_road_centerline(ax, res):
         x, y = res.travel_path[-1]
         distance = (x - px) * dx + (y - py) * dy
         points = [(px, res.travel_path[0][1]), (px, py), (px + dx * distance, py + dy * distance)]
-    ax.plot(*zip(*points), color="#667b90", lw=.85, ls=":", zorder=3)
+    ax.plot(*zip(*points), color=ROAD_CENTER_COLOR, lw=.85, ls=":", zorder=3,
+            gid="road-centerline", label="道路中心线")
 
 
 def _draw_tractor(ax, towing, color):
@@ -811,14 +816,14 @@ def _draw_travel_direction(ax, res):
     if len(path) < 2:
         return
     xs, ys = zip(*path)
-    ax.plot(xs, ys, color=_OV_INK, lw=1.1, ls=(0, (3, 3)), zorder=4)
+    ax.plot(xs, ys, color=TRAVEL_PATH_COLOR, lw=1.8, zorder=4.5, gid="travel-path")
     for fraction in (0.14, 0.48, 0.84):
         end = min(len(path) - 1, max(1, round(fraction * (len(path) - 1))))
-        start = max(0, end - max(1, round(len(path) * 0.055)))
-        arrow = ax.annotate("", xy=path[end], xytext=path[start], zorder=4, annotation_clip=True,
-                            arrowprops=dict(arrowstyle="-|>", color=_OV_INK, lw=1.6,
-                                            mutation_scale=18, shrinkA=0, shrinkB=0))
-        arrow.arrow_patch.set_clip_path(ax.patch)
+        # 箭头沿相邻帧切向放置，避免用长弦切过转弯轨迹。
+        dx, dy = (a - b for a, b in zip(path[end], path[end - 1]))
+        angle = math.degrees(math.atan2(dy, -dx if ax.xaxis_inverted() else dx))
+        ax.plot(*path[end], marker=(3, 0, angle - 90), ms=10, color=TRAVEL_PATH_COLOR,
+                zorder=4.6)
 
 
 def _playback_note(fig, label, color, y=.30):
@@ -994,8 +999,7 @@ def build_playback_figure(res, figsize=(12, 9), *, include_scale=True):
         Patch(fc=_OV_ROAD, ec=_OV_BORDER, label="道路边界"),
         Patch(fc=_OV_SWEPT, ec=_OV_SWEEP_EDGE,
               label="板车及货物扫掠" if res.hydraulic else "车货扫掠范围"),
-        Line2D([0], [0], color=_OV_INK, ls="--", marker=">",
-               label="车板中心走线" if res.hydraulic else "牵引车后轴走线"),
+        travel_path_legend(res),
     ]
     if _draw_polygons(ax, res.cargo_sweep, facecolor="none", edgecolor=_OV_CARGO,
                       linestyle="--", linewidth=1.3, zorder=4):
@@ -1013,9 +1017,8 @@ def build_playback_figure(res, figsize=(12, 9), *, include_scale=True):
             deck_path, = ax.plot(*zip(*centers), color=_OV_CARGO, lw=1.05, ls="-.", zorder=4,
                                 label="车板中心走线")
             handles.append(deck_path)
-    _draw_travel_direction(ax, res)
     _draw_road_centerline(ax, res)
-    handles.append(Line2D([0], [0], color="#667b90", ls=":", label="道路中心线"))
+    handles.append(Line2D([0], [0], color=ROAD_CENTER_COLOR, ls=":", label="道路中心线"))
 
     heads = [f[6] for f in res.playback_frames if len(f) > 6]
     x0, x1, y0, y1 = _extents(res.road, res.swept, *heads)
@@ -1024,6 +1027,7 @@ def build_playback_figure(res, figsize=(12, 9), *, include_scale=True):
     ax.set_ylim(y0 - pad, y1 + pad)
     if m.get("turn_direction") == "右转":
         ax.invert_xaxis()
+    _draw_travel_direction(ax, res)
     if m.get("split_error"):
         _playback_note(fig, "扫掠越界校核未完成", OVERRUN_COLOR)
     elif res.scene == "arc" and road_invasion(res) is None:

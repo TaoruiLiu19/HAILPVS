@@ -72,7 +72,7 @@ def pyinstaller_args() -> list[str]:
         "--hidden-import", "matplotlib.backends.backend_qtagg",
         "--add-data", f"{ROOT / 'docs'}{os_sep()}docs",
     ]
-    # 24 个内置示例模型放 _MEIPASS 根（与源码目录结构一致）
+    # 内置示例放在 _MEIPASS 根目录，测试目录中的旧障碍工况无需打包。
     for model in sorted(ROOT.glob("*.model")):
         args += ["--add-data", f"{model}{os_sep()}."]
     for mod in EXCLUDE:

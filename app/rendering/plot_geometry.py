@@ -2,6 +2,7 @@
 
 import math
 
+from matplotlib.lines import Line2D
 from matplotlib.patches import PathPatch
 from matplotlib.path import Path
 from shapely.geometry import LineString, Polygon
@@ -11,6 +12,15 @@ from shapely.ops import unary_union
 from app.core.kinematics import _rect_into
 from app.core.mechanical_wheels import _wheel_pair, mechanical_axles, tractor_forward
 from app.core.tractor_drawing import paired_tire_rows, tractor_drawing
+
+
+TRAVEL_PATH_COLOR = "#d55a08"
+
+
+def travel_path_legend(res):
+    reference = "车板中心" if res.hydraulic else "牵引车后轴"
+    return Line2D([], [], color=TRAVEL_PATH_COLOR, lw=1.8, marker=">", markevery=[1],
+                  label=f"行驶线（{reference}）")
 
 
 def semitrailer_kingpin(frame):

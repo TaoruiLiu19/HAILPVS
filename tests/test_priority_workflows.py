@@ -129,7 +129,9 @@ def test_hydraulic_gooseneck_is_display_only_across_formats(window):
 
 @pytest.mark.parametrize("old_height", [None, 3.815, ""])
 def test_drawing_default_cannot_clear_an_overhead_obstacle(window, old_height):
-    window.unpack_model_data(example(2, tr_height=old_height, drawing_dimensions={"height": 3.9}))
+    window.unpack_model_data(example(2, tr_height=old_height, drawing_dimensions={"height": 3.9},
+                                     vertical_clearance_mode="obstacle", clearance_structure_type="上跨桥",
+                                     vertical_clearance="4.35"))
     b = window.collect_bundle()
     assert b.tractor.height == 0
     result = run_scene(b)
@@ -143,7 +145,8 @@ def test_drawing_default_cannot_clear_an_overhead_obstacle(window, old_height):
 
 
 def test_tractor_height_also_affects_size_grade_and_condition_severity(window):
-    window.unpack_model_data(example(2, tr_height="5.1", vertical_clearance="5.16"))
+    window.unpack_model_data(example(2, tr_height="5.1", vertical_clearance="5.16",
+                                     vertical_clearance_mode="obstacle", clearance_structure_type="上跨桥"))
     assert classify_bundle(window.collect_bundle()) == "E"
     window.run_calc()
     assert window.lbl_status.text() == "有条件通过"

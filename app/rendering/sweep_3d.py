@@ -10,7 +10,7 @@ from mpl_toolkits.mplot3d import art3d
 
 from ..core.mechanical_wheels import mechanical_axles
 from .plot_geometry import (
-    MECHANICAL_TIRE_RADIUS, display_tractor, mechanical_trailer_tires,
+    MECHANICAL_TIRE_RADIUS, TRAVEL_PATH_COLOR, display_tractor, mechanical_trailer_tires, travel_path_legend,
     hydraulic_tire_layout, hydraulic_tire_radius, hydraulic_wheel_banks,
     polygon_patches, spaced_vehicle_frames, towing_size_label, turn_selection_label, vehicle_footprint, wheel_direction_segment,
 )
@@ -199,13 +199,13 @@ def _draw_ground(ax, res):
         ax.plot(*zip(*points), zs=0, color=_MUTED, ls=":", lw=.85)
     if len(path) > 1:
         xs, ys = zip(*path)
-        ax.plot(xs, ys, zs=0, color=_INK, lw=0.95, ls="--", zorder=4)
+        ax.plot(xs, ys, zs=0, color=TRAVEL_PATH_COLOR, lw=1.8, zorder=4, gid="travel-path")
         for fraction in (0.20, 0.50, 0.82):
             end = min(len(path) - 1, max(1, round((len(path) - 1) * fraction)))
             start = max(0, end - max(1, round(len(path) * 0.035)))
             x, y = path[start]
             dx, dy = path[end][0] - x, path[end][1] - y
-            ax.quiver(x, y, 0, dx, dy, 0, color=_INK, linewidth=1.5,
+            ax.quiver(x, y, 0, dx, dy, 0, color=TRAVEL_PATH_COLOR, linewidth=1.8,
                       arrow_length_ratio=0.45, zorder=4)
     return list(overrun_legend.values())
 
@@ -274,7 +274,7 @@ def build_3d_figure(res, figsize=(12, 10)):
         Patch(fc=_SWEEP, ec=_SWEEP_EDGE, label="板车及货物扫掠" if res.hydraulic else "车货扫掠"),
         Patch(fc=_DECK, label="车板"),
         Patch(fc=_CARGO, ec=_CARGO_EDGE, label="货物"),
-        Line2D([0], [0], color=_INK, ls="--", marker=">", label="行驶方向"),
+        travel_path_legend(res),
     ]
     if res.cargo_sweep is not None and not res.cargo_sweep.is_empty:
         handles.append(Line2D([0], [0], color=_CARGO_EDGE, ls="--", label="外伸货物扫掠"))
