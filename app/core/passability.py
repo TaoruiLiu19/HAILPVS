@@ -2005,10 +2005,13 @@ def run_scene(bundle: InputBundle, *, with_reverse: bool = False) -> SweepScenar
     with_reverse 默认关闭：反解要多次重跑场景（圆弧约 3 s、直角约 2 s），
     批处理与回归测试不应对此付费；界面 run_calc 显式开启即可。
     """
+    from app.versions import fingerprint, get_version
     kind = bundle.road.road_type
     res = run_arc_scene(bundle) if "圆弧" in kind else run_right_angle_scene(bundle)
     if (with_reverse and not res.pass_ok and not res.full_trailer
             and not (bundle.road.obstacles or bundle.road.cad_boundary)):
         from .reverse import attach_reverse_solution
         attach_reverse_solution(bundle, res)
+    res.versions = get_version()
+    res.input_fingerprint = fingerprint(bundle)
     return res

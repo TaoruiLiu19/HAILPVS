@@ -233,6 +233,14 @@ def assemble_and_save(res: SweepScenarioResult, out_path, *, plot_style="classic
             doc.add_picture(buffer, width=Inches(6.2))
         figure.clear()
 
+    if hasattr(res, "versions"):
+        version = res.versions
+        meta = getattr(res, "user_meta", {}).get("meta", {})
+        if meta.get("project_name") or meta.get("designer"):
+            doc.add_paragraph(f"工程名称  {meta.get('project_name', '')}    设计人  {meta.get('designer', '')}")
+        doc.add_paragraph(f"计算内核 {version['engine']}    数据库 {version['database']}    "
+                          f"软件 {version['software']}    Git {version['git']}")
+        doc.add_paragraph(f"输入指纹 SHA-256  {res.input_fingerprint}")
     doc.save(out_path)
     return out_path
 

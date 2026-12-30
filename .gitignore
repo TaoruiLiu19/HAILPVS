@@ -38,3 +38,4 @@ build*/
 dist/
 dist_portable*/
 *.spec
+integration.local.json

@@ -1,0 +1,725 @@
+[
+  {
+    "name": "示例2_刚好通过",
+    "input": {
+      "c_weight_t": "60",
+      "c_length": "10",
+      "c_width": "3.0",
+      "c_height": "3.0",
+      "c_cg_height": "1.2",
+      "c_cg_offset_x": "0",
+      "c_cg_offset_y": "0",
+      "c_rigging_swl_t": "25",
+      "t_length": "12",
+      "t_width": "3.0",
+      "t_deck_height": "1.2",
+      "t_axle_count": "3",
+      "t_axle_spacing": "1.5",
+      "t_track_width": "2.9",
+      "t_front_overhang": "0",
+      "t_rear_overhang": "0",
+      "tr_wheelbase": "4.0",
+      "tr_max_steering_angle_deg": "45",
+      "tr_length": "7.0",
+      "tr_width": "2.5",
+      "tr_height": "3.0",
+      "tr_fifth_wheel_pos": "1.0",
+      "tr_drawbar_length": "0",
+      "vertical_clearance_mode": "open",
+      "max_speed_kmh": "10",
+      "load_factor": "1.0",
+      "superelevation": "0.02",
+      "pad": "干燥的木板",
+      "trailer_type": "重型机械挂车",
+      "column_type": "单纵列",
+      "steering_type": "全轮强制转向",
+      "road_type": "圆弧弯道",
+      "highway_grade": "三级公路",
+      "arc_outer_radius": "30",
+      "arc_lane_width": "9.8",
+      "hard_shoulder_w": "0.0",
+      "left_edgeline_w": "0.0",
+      "median_type": "划线",
+      "has_curve_widening": "0",
+      "curve_widening_w": "0.0",
+      "saved_at": "2026-09-22 10:20:00"
+    },
+    "expected": {
+      "scene": "arc",
+      "verdict": "通过",
+      "passed": true,
+      "metrics": {
+        "W_swept": 5.77754,
+        "W_needed": 5.77754,
+        "R_path": 28.36627,
+        "trajectory_offset": 3.26627,
+        "steering_required_deg": 8.0265,
+        "steering_ok": true,
+        "total_height": 4.2,
+        "horizontal_reserve": 0.25,
+        "turn_channel_ok": true,
+        "trajectory_mode": "auto",
+        "platform_type": "机械",
+        "coupling_mode": "半挂"
+      },
+      "samples": 604,
+      "points": [
+        [
+          28.36627,
+          -6.0
+        ],
+        [
+          5.30438,
+          27.8659
+        ],
+        [
+          -31.37164,
+          6.74282
+        ]
+      ]
+    },
+    "outputs": {
+      "image": [
+        1429,
+        1142
+      ],
+      "layers": {
+        "ROAD_MODEL": 1,
+        "SWEEP": 1,
+        "SWEEP_AREA": 1,
+        "TRAVEL_PATH": 1,
+        "DECK_PATH": 1,
+        "WHEEL_TRACK_TRACTOR_FRONT": 2,
+        "WHEEL_TRACK_SEMI_REAR": 2,
+        "DECK": 3,
+        "CARGO": 3,
+        "TRACTOR": 3,
+        "ARTICULATION": 3,
+        "AXLES": 6,
+        "TIRES": 12,
+        "WHEEL_DIRECTIONS": 12,
+        "TRAILER_AXLES": 9,
+        "TRAILER_TIRES": 18,
+        "TRACTOR_DISPLAY": 24,
+        "TRACTOR_AXLES": 6,
+        "TRACTOR_TIRES": 12,
+        "CONSTRUCTION": 2,
+        "NOTES": 7
+      },
+      "pictures": 1,
+      "conclusion": [
+        [
+          "参数名称",
+          "数值"
+        ],
+        [
+          "综合结论",
+          "通过"
+        ],
+        [
+          "实际走线",
+          "外移 3.266 m"
+        ],
+        [
+          "大件运输尺寸级",
+          "B"
+        ],
+        [
+          "公路等级",
+          "三级公路"
+        ]
+      ]
+    }
+  },
+  {
+    "name": "示例6_液压圆弧转角超限",
+    "input": {
+      "c_weight_t": "60",
+      "c_length": "10",
+      "c_width": "3.4",
+      "c_height": "3.0",
+      "c_cg_height": "1.2",
+      "c_cg_offset_x": "0",
+      "c_cg_offset_y": "0",
+      "c_rigging_swl_t": "25",
+      "t_length": "12",
+      "t_width": "3.0",
+      "t_deck_height": "1.2",
+      "t_axle_count": "3",
+      "t_axle_spacing": "1.5",
+      "t_track_width": "2.9",
+      "t_front_overhang": "0",
+      "t_rear_overhang": "0",
+      "tr_wheelbase": "4.0",
+      "tr_max_steering_angle_deg": "45",
+      "tr_length": "7.0",
+      "tr_width": "2.5",
+      "tr_height": "3.0",
+      "tr_fifth_wheel_pos": "1.0",
+      "tr_drawbar_length": "2.0",
+      "vertical_clearance_mode": "open",
+      "max_speed_kmh": "10",
+      "load_factor": "1.0",
+      "superelevation": "0.02",
+      "pad": "干燥的木板",
+      "trailer_type": "液压轴线挂车",
+      "column_type": "单纵列",
+      "steering_type": "全轮强制转向",
+      "road_type": "圆弧弯道",
+      "highway_grade": "三级公路",
+      "arc_outer_radius": "30",
+      "arc_lane_width": "11.0",
+      "hard_shoulder_w": "0.0",
+      "left_edgeline_w": "0.0",
+      "median_type": "划线",
+      "has_curve_widening": "0",
+      "curve_widening_w": "0.0",
+      "trajectory_mode": "center",
+      "t_axle_steer_deg": "1"
+    },
+    "expected": {
+      "scene": "arc",
+      "verdict": "不通过",
+      "passed": false,
+      "metrics": {
+        "W_swept": 3.92841,
+        "W_needed": 3.92841,
+        "R_path": 24.5,
+        "trajectory_offset": 0.0,
+        "steering_required_deg": 3.72333,
+        "steering_ok": false,
+        "total_height": 4.2,
+        "horizontal_reserve": 0.25,
+        "turn_channel_ok": true,
+        "trajectory_mode": "center",
+        "platform_type": "液压",
+        "coupling_mode": "全挂"
+      },
+      "samples": 533,
+      "points": [
+        [
+          24.5,
+          -6.0
+        ],
+        [
+          7.47429,
+          23.33206
+        ],
+        [
+          -23.91039,
+          9.61994
+        ]
+      ]
+    }
+  },
+  {
+    "name": "示例7_液压直角左转可通过",
+    "input": {
+      "c_weight_t": "80",
+      "c_length": "10",
+      "c_width": "5.0",
+      "c_height": "3.0",
+      "c_cg_height": "1.2",
+      "c_cg_offset_x": "0",
+      "c_cg_offset_y": "0",
+      "c_rigging_swl_t": "25",
+      "t_length": "12",
+      "t_width": "3.0",
+      "t_deck_height": "1.2",
+      "t_axle_count": "3",
+      "t_axle_spacing": "1.5",
+      "t_track_width": "2.9",
+      "t_front_overhang": "0",
+      "t_rear_overhang": "0",
+      "tr_wheelbase": "4.0",
+      "tr_max_steering_angle_deg": "45",
+      "tr_length": "7.0",
+      "tr_width": "2.5",
+      "tr_height": "3.0",
+      "tr_fifth_wheel_pos": "1.0",
+      "tr_drawbar_length": "2.0",
+      "vertical_clearance_mode": "open",
+      "max_speed_kmh": "10",
+      "load_factor": "1.0",
+      "superelevation": "0.02",
+      "pad": "干燥的木板",
+      "trailer_type": "液压轴线挂车",
+      "column_type": "单纵列",
+      "steering_type": "全轮强制转向",
+      "road_type": "直角弯道",
+      "highway_grade": "三级公路",
+      "right_entry_width": "12",
+      "right_exit_width": "9",
+      "right_corner_radius": "2",
+      "right_intersection_angle_deg": "90",
+      "right_W_section": "12",
+      "right_W_lturn": "9",
+      "hard_shoulder_w": "0.0",
+      "left_edgeline_w": "0.0",
+      "median_type": "划线",
+      "has_curve_widening": "0",
+      "curve_widening_w": "0.0",
+      "turn_direction": "左转",
+      "t_axle_steer_deg": "45"
+    },
+    "expected": {
+      "scene": "right_angle",
+      "verdict": "通过",
+      "passed": true,
+      "metrics": {
+        "W_needed": 5.94865,
+        "r_path": 16.0,
+        "steering_required_deg": 5.88599,
+        "steering_ok": true,
+        "total_height": 4.2,
+        "horizontal_reserve": 0.5,
+        "trajectory_mode": "auto",
+        "platform_type": "液压",
+        "coupling_mode": "全挂"
+      },
+      "samples": 322,
+      "points": [
+        [
+          18.25,
+          -6.0
+        ],
+        [
+          12.56603,
+          13.35527
+        ],
+        [
+          -8.0,
+          17.125
+        ]
+      ]
+    },
+    "outputs": {
+      "image": [
+        1184,
+        1182
+      ],
+      "layers": {
+        "ROAD_MODEL": 1,
+        "SWEEP": 1,
+        "SWEEP_AREA": 1,
+        "CARGO_SWEEP": 1,
+        "TRAVEL_PATH": 1,
+        "WHEEL_TRACK_HYD_01": 2,
+        "WHEEL_TRACK_HYD_02": 2,
+        "WHEEL_TRACK_HYD_03": 2,
+        "DECK": 2,
+        "CARGO": 2,
+        "TRACTOR_DISPLAY": 16,
+        "TRACTOR_AXLES": 6,
+        "TRACTOR_TIRES": 12,
+        "AXLES": 4,
+        "TIRES": 48,
+        "WHEEL_DIRECTIONS": 12,
+        "LOCKED_AXLES": 2,
+        "TOWING_DISPLAY": 4,
+        "CONSTRUCTION": 2,
+        "NOTES": 6
+      },
+      "pictures": 1,
+      "conclusion": [
+        [
+          "参数名称",
+          "数值"
+        ],
+        [
+          "综合结论",
+          "通过"
+        ],
+        [
+          "实际走线",
+          "进出弯外移 2.250 / 1.125 m"
+        ],
+        [
+          "扫掠范围",
+          "平面扫掠仅含板车和货物"
+        ],
+        [
+          "大件运输尺寸级",
+          "E"
+        ]
+      ]
+    }
+  },
+  {
+    "name": "示例10_机械全挂直角右转",
+    "input": {
+      "c_weight_t": "60",
+      "c_length": "8",
+      "c_width": "3.5",
+      "c_height": "3.0",
+      "c_cg_height": "1.2",
+      "c_cg_offset_x": "0",
+      "c_cg_offset_y": "0",
+      "c_rigging_swl_t": "25",
+      "t_length": "10",
+      "t_width": "3.0",
+      "t_deck_height": "1.2",
+      "t_axle_count": "3",
+      "t_axle_spacing": "1.5",
+      "t_track_width": "2.9",
+      "t_front_overhang": "0",
+      "t_rear_overhang": "0",
+      "tr_wheelbase": "4.0",
+      "tr_track_width": "2.0",
+      "tr_max_steering_angle_deg": "45",
+      "tr_length": "7.0",
+      "tr_width": "2.5",
+      "tr_height": "3.0",
+      "tr_fifth_wheel_pos": "1.0",
+      "tr_drawbar_length": "2.5",
+      "vertical_clearance_mode": "open",
+      "max_speed_kmh": "10",
+      "load_factor": "1.0",
+      "superelevation": "0.02",
+      "pad": "干燥的木板",
+      "trailer_type": "机械全挂车",
+      "column_type": "单纵列",
+      "steering_type": "全轮强制转向",
+      "road_type": "直角弯道",
+      "highway_grade": "三级公路",
+      "arc_outer_radius": "24",
+      "arc_lane_width": "16",
+      "hard_shoulder_w": "0.0",
+      "left_edgeline_w": "0.0",
+      "median_type": "划线",
+      "has_curve_widening": "0",
+      "curve_widening_w": "0.0",
+      "trajectory_mode": "center",
+      "t_axle_steer_deg": "45",
+      "ft_hitch_setback": "1.2",
+      "ft_towing_rear_overhang": "1.2",
+      "ft_trailer_front_overhang": "0.8",
+      "ft_wheelbase": "7",
+      "ft_turntable_limit": "35",
+      "ft_drawbar_width": "0.24",
+      "turn_direction": "右转",
+      "right_entry_width": "16",
+      "right_exit_width": "13",
+      "right_corner_radius": "4"
+    },
+    "expected": {
+      "scene": "right_angle",
+      "verdict": "通过",
+      "passed": true,
+      "metrics": {
+        "W_needed": 5.17113,
+        "R_path": 20.0,
+        "r_path": 20.0,
+        "steering_ok": true,
+        "total_height": 4.2,
+        "horizontal_reserve": 0.5,
+        "trajectory_mode": "center",
+        "platform_type": "机械",
+        "coupling_mode": "全挂"
+      },
+      "samples": 363,
+      "points": [
+        [
+          20.0,
+          -6.0
+        ],
+        [
+          9.87016,
+          17.39482
+        ],
+        [
+          -16.7,
+          20.0
+        ]
+      ]
+    }
+  },
+  {
+    "name": "示例4_直角弯顶部净空待核实",
+    "input": {
+      "c_weight_t": "80",
+      "c_length": "10",
+      "c_width": "5.0",
+      "c_height": "3.0",
+      "c_cg_height": "1.2",
+      "c_cg_offset_x": "0",
+      "c_cg_offset_y": "0",
+      "c_rigging_swl_t": "25",
+      "t_length": "12",
+      "t_width": "3.0",
+      "t_deck_height": "1.2",
+      "t_axle_count": "3",
+      "t_axle_spacing": "1.5",
+      "t_track_width": "2.9",
+      "t_front_overhang": "0",
+      "t_rear_overhang": "0",
+      "tr_wheelbase": "4.0",
+      "tr_max_steering_angle_deg": "45",
+      "tr_length": "7.0",
+      "tr_width": "2.5",
+      "tr_height": "3.0",
+      "tr_fifth_wheel_pos": "1.0",
+      "tr_drawbar_length": "0",
+      "vertical_clearance_mode": "unknown",
+      "max_speed_kmh": "10",
+      "load_factor": "1.0",
+      "superelevation": "0.02",
+      "pad": "干燥的木板",
+      "trailer_type": "重型机械挂车",
+      "column_type": "单纵列",
+      "steering_type": "全轮强制转向",
+      "road_type": "直角弯道",
+      "highway_grade": "三级公路",
+      "right_entry_width": "18.5",
+      "right_exit_width": "14.0",
+      "right_corner_radius": "6.0",
+      "right_intersection_angle_deg": "90",
+      "right_W_section": "18.5",
+      "right_W_lturn": "14.0",
+      "hard_shoulder_w": "0.0",
+      "left_edgeline_w": "0.0",
+      "median_type": "划线",
+      "has_curve_widening": "0",
+      "curve_widening_w": "0.0",
+      "saved_at": "2026-09-22 10:20:00"
+    },
+    "expected": {
+      "scene": "right_angle",
+      "verdict": "待核实",
+      "passed": false,
+      "metrics": {
+        "W_needed": 7.61393,
+        "r_path": 22.5,
+        "total_height": 4.2,
+        "horizontal_reserve": 0.5,
+        "trajectory_mode": "auto",
+        "platform_type": "机械",
+        "coupling_mode": "半挂"
+      },
+      "samples": 446,
+      "points": [
+        [
+          28.75,
+          -6.0
+        ],
+        [
+          17.67248,
+          23.38497
+        ],
+        [
+          -15.0,
+          26.5
+        ]
+      ]
+    }
+  },
+  {
+    "name": "示例5_液压圆弧可通过",
+    "input": {
+      "c_weight_t": "60",
+      "c_length": "10",
+      "c_width": "3.4",
+      "c_height": "3.0",
+      "c_cg_height": "1.2",
+      "c_cg_offset_x": "0",
+      "c_cg_offset_y": "0",
+      "c_rigging_swl_t": "25",
+      "t_length": "12",
+      "t_width": "3.0",
+      "t_deck_height": "1.2",
+      "t_axle_count": "3",
+      "t_axle_spacing": "1.5",
+      "t_track_width": "2.9",
+      "t_front_overhang": "0",
+      "t_rear_overhang": "0",
+      "tr_wheelbase": "4.0",
+      "tr_max_steering_angle_deg": "45",
+      "tr_length": "7.0",
+      "tr_width": "2.5",
+      "tr_height": "3.0",
+      "tr_fifth_wheel_pos": "1.0",
+      "tr_drawbar_length": "2.0",
+      "vertical_clearance_mode": "open",
+      "max_speed_kmh": "10",
+      "load_factor": "1.0",
+      "superelevation": "0.02",
+      "pad": "干燥的木板",
+      "trailer_type": "液压轴线挂车",
+      "column_type": "单纵列",
+      "steering_type": "全轮强制转向",
+      "road_type": "圆弧弯道",
+      "highway_grade": "三级公路",
+      "arc_outer_radius": "30",
+      "arc_lane_width": "11.0",
+      "hard_shoulder_w": "0.0",
+      "left_edgeline_w": "0.0",
+      "median_type": "划线",
+      "has_curve_widening": "0",
+      "curve_widening_w": "0.0",
+      "trajectory_mode": "center",
+      "t_axle_steer_deg": "45"
+    },
+    "expected": {
+      "scene": "arc",
+      "verdict": "通过",
+      "passed": true,
+      "metrics": {
+        "W_swept": 3.99644,
+        "W_needed": 3.99644,
+        "R_path": 24.5,
+        "trajectory_offset": 0.0,
+        "steering_required_deg": 3.72333,
+        "steering_ok": true,
+        "total_height": 4.2,
+        "horizontal_reserve": 0.25,
+        "turn_channel_ok": true,
+        "trajectory_mode": "center",
+        "platform_type": "液压",
+        "coupling_mode": "全挂"
+      },
+      "samples": 533,
+      "points": [
+        [
+          24.5,
+          -6.0
+        ],
+        [
+          7.47429,
+          23.33206
+        ],
+        [
+          -23.91039,
+          9.61994
+        ]
+      ]
+    }
+  },
+  {
+    "name": "示例1_不通过",
+    "input": {
+      "c_weight_t": "60",
+      "c_length": "10",
+      "c_width": "3.0",
+      "c_height": "3.0",
+      "c_cg_height": "1.2",
+      "c_cg_offset_x": "0",
+      "c_cg_offset_y": "0",
+      "c_rigging_swl_t": "25",
+      "t_length": "12",
+      "t_width": "3.0",
+      "t_deck_height": "1.2",
+      "t_axle_count": "3",
+      "t_axle_spacing": "1.5",
+      "t_track_width": "2.9",
+      "t_front_overhang": "0",
+      "t_rear_overhang": "0",
+      "tr_wheelbase": "4.0",
+      "tr_max_steering_angle_deg": "45",
+      "tr_length": "7.0",
+      "tr_width": "2.5",
+      "tr_height": "3.0",
+      "tr_fifth_wheel_pos": "1.0",
+      "tr_drawbar_length": "0",
+      "vertical_clearance_mode": "open",
+      "max_speed_kmh": "10",
+      "load_factor": "1.0",
+      "superelevation": "0.02",
+      "pad": "干燥的木板",
+      "trailer_type": "重型机械挂车",
+      "column_type": "单纵列",
+      "steering_type": "全轮强制转向",
+      "road_type": "圆弧弯道",
+      "highway_grade": "三级公路",
+      "arc_outer_radius": "30",
+      "arc_lane_width": "7.0",
+      "hard_shoulder_w": "0.0",
+      "left_edgeline_w": "0.0",
+      "median_type": "划线",
+      "has_curve_widening": "0",
+      "curve_widening_w": "0.0",
+      "saved_at": "2026-09-22 10:20:00",
+      "trajectory_mode": "center"
+    },
+    "expected": {
+      "scene": "arc",
+      "verdict": "不通过",
+      "passed": false,
+      "metrics": {
+        "W_swept": 5.9663,
+        "W_needed": 5.9663,
+        "R_path": 26.5,
+        "trajectory_offset": 0.0,
+        "steering_required_deg": 8.58362,
+        "steering_ok": true,
+        "total_height": 4.2,
+        "horizontal_reserve": 0.25,
+        "turn_channel_ok": true,
+        "trajectory_mode": "center",
+        "platform_type": "机械",
+        "coupling_mode": "半挂"
+      },
+      "samples": 573,
+      "points": [
+        [
+          26.5,
+          -6.0
+        ],
+        [
+          4.72815,
+          26.07479
+        ],
+        [
+          -29.94199,
+          5.54321
+        ]
+      ]
+    }
+  },
+  {
+    "name": "货宽非数字",
+    "input": {
+      "c_weight_t": "60",
+      "c_length": "10",
+      "c_width": "bad",
+      "c_height": "3.0",
+      "c_cg_height": "1.2",
+      "c_cg_offset_x": "0",
+      "c_cg_offset_y": "0",
+      "c_rigging_swl_t": "25",
+      "t_length": "12",
+      "t_width": "3.0",
+      "t_deck_height": "1.2",
+      "t_axle_count": "3",
+      "t_axle_spacing": "1.5",
+      "t_track_width": "2.9",
+      "t_front_overhang": "0",
+      "t_rear_overhang": "0",
+      "tr_wheelbase": "4.0",
+      "tr_max_steering_angle_deg": "45",
+      "tr_length": "7.0",
+      "tr_width": "2.5",
+      "tr_height": "3.0",
+      "tr_fifth_wheel_pos": "1.0",
+      "tr_drawbar_length": "0",
+      "vertical_clearance_mode": "open",
+      "max_speed_kmh": "10",
+      "load_factor": "1.0",
+      "superelevation": "0.02",
+      "pad": "干燥的木板",
+      "trailer_type": "重型机械挂车",
+      "column_type": "单纵列",
+      "steering_type": "全轮强制转向",
+      "road_type": "圆弧弯道",
+      "highway_grade": "三级公路",
+      "arc_outer_radius": "30",
+      "arc_lane_width": "9.8",
+      "hard_shoulder_w": "0.0",
+      "left_edgeline_w": "0.0",
+      "median_type": "划线",
+      "has_curve_widening": "0",
+      "curve_widening_w": "0.0",
+      "saved_at": "2026-09-22 10:20:00"
+    },
+    "error": "货物宽度 (m)请输入数字"
+  }
+]

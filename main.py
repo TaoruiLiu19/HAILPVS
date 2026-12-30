@@ -44,6 +44,19 @@ try:
     login = LoginDialog()
     log("LoginDialog created OK")
 
+    if sys.argv[1:] == ["--self-test"]:
+        # Exercise packaged imports and resource lookup without opening a login session.
+        from app.model.examples import EXAMPLE_ROOT, EXAMPLE_GROUPS
+        from app.model.project import load_model
+        from app.versions import revision
+        window = MainWindow()
+        window.unpack_model_data(load_model(EXAMPLE_ROOT / EXAMPLE_GROUPS[0][1][0][0]))
+        window.collect_bundle()
+        if revision() == "unknown":
+            raise RuntimeError("缺少打包版本信息")
+        log("self-test OK " + revision())
+        sys.exit(0)
+
     if login.exec_() == QDialog.Accepted:
         log("login accepted")
         try:

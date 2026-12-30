@@ -4,6 +4,10 @@
 （取决于当前表单控件状态，属于视图层职责）。
 """
 import json
+import os
+from pathlib import Path
+from tempfile import NamedTemporaryFile
+from app.versions import PROJECT_VERSION
 
 from pydantic import TypeAdapter
 
@@ -39,19 +43,53 @@ def road_selection(data):
     return median, _BOOL.validate_python(data.get("has_curve_widening", False))
 
 
+def check_format(data):
+    if not isinstance(data, dict):
+        raise ValueError("模型文件的顶层必须是 JSON 对象。")
+    if "format" in data or "format_version" in data:
+        if (data.get("format") != "hailpvs" or type(data.get("format_version")) is not int
+                or data["format_version"] != PROJECT_VERSION or data.get("kind") not in ("draft", "case")):
+            raise ValueError("不兼容的 HAILPVS 工程格式或版本，请升级软件。")
+    meta = data.get("meta", {})
+    if not isinstance(meta, dict) or any(not isinstance(meta.get(k, ""), str)
+                                         for k in ("project_name", "designer")):
+        raise ValueError("工程名称与设计人必须为文本")
+
+
+def project_data(data):
+    """Classify edits without running the solver. Preserve all extension fields."""
+    from app.model.inputs import Form, normalize
+    check_format(data)
+    result = normalize(data)
+    result.setdefault("meta", {})
+    result.update(format="hailpvs", format_version=PROJECT_VERSION)
+    try:
+        Form(result).collect_bundle()
+    except (ValueError, TypeError):
+        result["kind"] = "draft"
+    else:
+        result["kind"] = "case"
+    return result
+
+
 def load_model(path):
     """读取 .model 模型文件并反序列化为 dict。"""
     with open(path, "r", encoding="utf-8") as f:
         data = json.load(f)
-    if not isinstance(data, dict):
-        raise ValueError("模型文件的顶层必须是 JSON 对象。")
+    check_format(data)
     return data
 
 
 def save_model(data, path):
     """把模型字典写入文件（UTF-8、保持中文、缩进）。"""
-    with open(path, "w", encoding="utf-8") as f:
-        json.dump(data, f, ensure_ascii=False, indent=2)
+    payload = json.dumps(project_data(data), ensure_ascii=False, indent=2, allow_nan=False)
+    with NamedTemporaryFile(dir=Path(path).parent, delete=False) as f:
+        tmp = Path(f.name)
+    try:
+        tmp.write_text(payload, encoding="utf-8")
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def ensure_suffix(path, suffix=MODEL_SUFFIX):

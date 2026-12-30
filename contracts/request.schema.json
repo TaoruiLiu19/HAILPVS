@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "required": ["method"],
+  "properties": {
+    "id": {"type": ["string", "integer", "null"]},
+    "method": {"enum": ["get_version", "get_models", "validate_case", "calculate", "get_drawings", "export_drawing", "export_report", "migrate_case"]},
+    "params": {"type": "object", "properties": {
+      "case": {"type": "object"}, "result_id": {"type": "string"},
+      "drawing_id": {"enum": ["classic", "playback", "3d", "dxf"]},
+      "style": {"enum": ["classic", "playback", "3d"]},
+      "dpi": {"type": "integer", "minimum": 36, "maximum": 600}
+    }}
+  }
+}

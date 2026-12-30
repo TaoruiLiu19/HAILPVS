@@ -6,5 +6,7 @@ shapely>=2.1
 pydantic>=2
 python-docx
 ezdxf>=1.4,<2
+packaging>=21
+Pillow
 # 以下为打包(main.py)时所需，仅分发 EXE 时需要
 # PyInstaller

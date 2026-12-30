@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "HAILPVS 工程",
+  "type": "object",
+  "required": ["format", "format_version", "kind", "meta"],
+  "properties": {
+    "format": {"const": "hailpvs"},
+    "format_version": {"const": 1},
+    "kind": {"enum": ["draft", "case"]},
+    "meta": {
+      "type": "object",
+      "properties": {"project_name": {"type": "string"}, "designer": {"type": "string"}}
+    },
+    "coupling_mode": {"enum": ["全挂", "半挂"]},
+    "platform_type": {"enum": ["机械", "液压"]},
+    "road_type": {"enum": ["圆弧弯道", "直角弯道"]},
+    "trajectory_mode": {"enum": ["auto", "center"]}
+  },
+  "if": {"properties": {"kind": {"const": "case"}}},
+  "then": {"required": ["c_width", "c_height", "c_length", "road_type", "coupling_mode", "platform_type"]},
+  "additionalProperties": true
+}

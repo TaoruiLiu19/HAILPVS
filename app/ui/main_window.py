@@ -7,6 +7,7 @@ from pathlib import Path
 from PyQt5.QtCore import QSettings, QSignalBlocker, Qt
 from PyQt5.QtGui import QKeySequence, QPixmap, QTextOption
 from PyQt5.QtWidgets import (
+    QAction,
     QActionGroup,
     QApplication,
     QComboBox,
@@ -33,13 +34,10 @@ from PyQt5.QtWidgets import (
 from config import (
     APP_NAME,
     APP_VERSION,
-    EXPORT_PWD,
     FULL_TRAILER_TYPE,
     HIGHWAY_GRADES,
-    HYDRAULIC_AXLE_DEFAULT_STEER_DEG,
     MODEL_SUFFIX,
     ROAD_TYPES,
-    TRACTOR_SWING_EXIT_FACTOR,
     TRAILER_TYPES,
     VERT_SCENARIO,
 )
@@ -49,16 +47,11 @@ try:
 except ImportError:
     PAD_ITEMS = ["干燥的木板", "干燥的橡胶垫", "潮湿的木板", "潮湿的橡胶垫"]
 
-from app.core.datamodel import (
-    ArcCorner,
-    CargoParams,
-    FullTrailerParams,
-    InputBundle,
-    PolygonObstacle,
-    RightAngleCorner,
-    RoadParams,
-    TractorParams,
-    TrailerParams,
+from app.core.datamodel import InputBundle, PolygonObstacle
+from app.model.inputs import (
+    Form, normalize, _CARGO_FIELDS, _TRAILER_FIELDS, _TRACTOR_FIELDS,
+    _ARC_FIELDS, _SPACE_FIELDS, _RIGHT_FIELDS, _STABILITY_FIELDS,
+    _DEFAULT_TRACTOR_HEIGHT, _DEFAULT_TRACTOR_LENGTH, _DEFAULT_DRAWBAR_LENGTH,
 )
 from app.core.passability import run_scene
 from app.model.examples import EXAMPLE_GROUPS, EXAMPLE_ROOT
@@ -84,77 +77,6 @@ from .widgets import (
 )
 from .workspace_style import workspace_stylesheet
 
-_CARGO_FIELDS = [
-    ("货物长度 (m)", "c_length", ""),
-    ("货物宽度 (m)", "c_width", ""),
-    ("货物高度 (m)", "c_height", ""),
-]
-_TRAILER_FIELDS = [
-    ("挂车长度 (m)", "t_length", ""),
-    ("挂车宽度 (m)", "t_width", ""),
-    ("车板离地高 (m)", "t_deck_height", ""),
-    ("挂车轮距 (m)", "t_track_width", ""),
-    ("牵引销至轴组中心 (m)", "t_kingpin_to_axle", ""),
-    ("半挂牵引销退距 (m)", "t_kingpin_setback", ""),
-    ("挂车轴数", "t_axle_count", ""),
-    ("全挂前轴组轴数", "t_front_axle_count", ""),
-    ("相邻轴线间距 (m)", "t_axle_spacing", ""),
-    ("挂车纵列数", "t_column_count", "1"),
-    ("轮胎名义宽度 (m)", "t_tire_width", ""),
-    ("轮胎名义外径 (m)", "t_tire_diameter", ""),
-    ("最外两胎中心距 (m)", "t_tire_center_span", ""),
-    ("每轴最大转向角 (°)", "t_axle_steer_deg", str(HYDRAULIC_AXLE_DEFAULT_STEER_DEG)),
-    ("前悬 (m)", "t_front_overhang", ""),
-    ("后悬 (m)", "t_rear_overhang", ""),
-    ("锁止轴", "t_locked_axles", ""),
-    ("全挂车前悬 (m)", "ft_trailer_front_overhang", ""),
-    ("全挂车前后轴组距 (m)", "ft_wheelbase", ""),
-    ("前转盘允许转角 (°)", "ft_turntable_limit", ""),
-    ("牵引杆宽度 (m)", "ft_drawbar_width", ""),
-]
-_TRACTOR_FIELDS = [
-    ("车头实际总高 (m)", "tr_height", ""),
-    ("车头轴数", "tr_axle_count", ""),
-    ("车头轮胎纵列数（每侧）", "tr_wheel_columns", "1"),
-    ("半挂牵引车后悬 (m)", "tr_rear_overhang", ""),
-    ("车头总长 (m)", "tr_length", ""),
-    ("连接杆长度 (m)", "tr_drawbar_length", ""),
-    ("牵引车轴距 (m)", "tr_wheelbase", ""),
-    ("前轴等效转角限位 (°)", "tr_max_steering_angle_deg", ""),
-    ("牵引车宽度 (m)", "tr_width", ""),
-    ("前轮轮距 (m)", "tr_track_width", ""),
-    ("鞍座至后轴距离 (m)", "tr_fifth_wheel_pos", "0.0"),
-    ("尾钩至后轴距离 (m)", "ft_hitch_setback", ""),
-    ("牵引车后悬 (m)", "ft_towing_rear_overhang", ""),
-]
-_FULL_TRAILER_KEYS = tuple(FullTrailerParams.model_fields)
-_DEFAULT_TRACTOR_LENGTH = 6.982
-_DEFAULT_TRACTOR_WIDTH = 2.5
-_DEFAULT_TRACTOR_HEIGHT = 3.815
-_DEFAULT_DRAWBAR_LENGTH = 2.0
-_ARC_FIELDS = [
-    ("道路外半径 (m)", "outer_radius", ""),
-    ("车道宽度 (m)", "lane_width", ""),
-]
-_SPACE_FIELDS = [
-    ("对向可借宽 (m)", "opposing_lane_w", ""),
-    ("硬路肩宽 (m)", "hard_shoulder_w", "0"),
-    ("左侧路缘带宽 (m)", "left_edgeline_w", "0"),
-    ("圆曲线加宽值 (m)", "curve_widening_w", "0"),
-]
-_RIGHT_FIELDS = [
-    ("入口宽度 (m)", "entry_width", ""),
-    ("出口宽度 (m)", "exit_width", ""),
-    ("内角半径 (m)", "corner_radius", "0.0"),
-    ("左转物理区可用宽 (m)", "W_section", ""),
-    ("左转处可用宽 (m)", "W_lturn", ""),
-]
-_STABILITY_FIELDS = [
-    ("最高行驶速度 (km/h)", "max_speed_kmh", "10.0"),
-    ("弯道超高率", "superelevation", ""),
-    ("车货重心离地高 (m)", "combined_cg_height", ""),
-    ("货物重心离板高 (m)", "c_cg_height", ""),
-]
 _OPTIONAL_HINTS = {
     "opposing_lane_w": "留空借等宽，0 不借道",
     "tr_height": "留空待核实",
@@ -244,11 +166,15 @@ class MainWindow(QMainWindow):
         "pending": ("待核实", "#fff3db", "#80551b"),
         "conditional": ("有条件通过", "#fff3db", "#80551b"),
     }
-    def __init__(self):
-        super().__init__()
+    def __init__(self, parent=None, *, embedded=False):
+        super().__init__(parent)
+        self.embedded = embedded
+        if embedded:
+            self.setWindowFlags(Qt.Widget)
         self.setWindowTitle(f"{APP_NAME}{APP_VERSION}")
-        geo = _primary_screen_geometry()
-        self.resize(min(1600, int(geo.width() * 0.94)), min(1000, int(geo.height() * 0.92)))
+        if not embedded:
+            geo = _primary_screen_geometry()
+            self.resize(min(1600, int(geo.width() * 0.94)), min(1000, int(geo.height() * 0.92)))
         self.setStyleSheet(workspace_stylesheet())
         self.setFont(_app_font(10))
         self.init_data()
@@ -286,8 +212,8 @@ class MainWindow(QMainWindow):
         self._orig_pixmap = None
         self._drawing_height = _DEFAULT_TRACTOR_HEIGHT
         self._extra_model_fields = {}
-        self._settings = QSettings("HAILPVS", "HAILPVS")
-        self._plot_style = self._settings.value("drawing/style", "classic", type=str)
+        self._settings = None if self.embedded else QSettings("HAILPVS", "HAILPVS")
+        self._plot_style = "classic" if self.embedded else self._settings.value("drawing/style", "classic", type=str)
         if self._plot_style not in PLOT_STYLES:
             self._plot_style = "classic"
 
@@ -340,7 +266,13 @@ class MainWindow(QMainWindow):
         layout = QVBoxLayout(central)
         layout.setContentsMargins(12, 8, 12, 12)
         layout.setSpacing(9)
-        layout.addWidget(self._build_header())
+        self.header = self._build_header()
+        layout.addWidget(self.header)
+        if self.embedded:
+            self.header.hide()
+            self.menuBar().hide()
+            for action in self.findChildren(QAction):
+                action.setShortcut(QKeySequence())
 
         workspace = QSplitter(Qt.Horizontal)
         workspace.setObjectName("WorkspaceSplitter")
@@ -353,7 +285,12 @@ class MainWindow(QMainWindow):
         workspace.addWidget(self.graph_panel)
         workspace.addWidget(self.process_panel)
         workspace.setStretchFactor(1, 1)
-        workspace.setSizes([430, max(330, self.width() - 928), 456])
+        if self.embedded:
+            for panel in (self.inputs_panel, self.graph_panel, self.process_panel):
+                panel.setMinimumWidth(0)
+            workspace.setSizes([3, 5, 3])
+        else:
+            workspace.setSizes([430, max(330, self.width() - 928), 456])
         layout.addWidget(workspace, 1)
         self._sync_inputs()
         self.action_clear_result()
@@ -633,45 +570,7 @@ class MainWindow(QMainWindow):
         return FULL_TRAILER_TYPE if self.cmb_coupling_mode.currentText() == "全挂" else TRAILER_TYPES[0]
 
     def _inactive_fields(self):
-        is_arc = self.cmb_road.currentText() == "圆弧弯道"
-        hydraulic = "液压" in self.cmb_trailer_type.currentText()
-        full_trailer = self._trailer_type() == FULL_TRAILER_TYPE
-        inactive = set()
-        if is_arc:
-            inactive.update(("turn_direction", *self._right_edits))
-        else:
-            inactive.update(("highway_grade", *self._arc_edits,
-                             "median_type", "has_curve_widening", *(key for _, key, _ in _SPACE_FIELDS)))
-        if self.cmb_median.currentText() != "划线":
-            inactive.add("opposing_lane_w")
-        if self.cmb_widening.currentText() != "有":
-            inactive.add("curve_widening_w")
-        if self.cmb_turn_direction.currentText() != "左转":
-            inactive.update(("W_section", "W_lturn"))
-        if hydraulic:
-            inactive.update(("t_kingpin_to_axle", "t_kingpin_setback", "tr_wheelbase", "tr_max_steering_angle_deg",
-                             "tr_track_width", "tr_fifth_wheel_pos", "tr_rear_overhang"))
-            if is_arc or TRACTOR_SWING_EXIT_FACTOR == 0:
-                inactive.add("tr_width")
-        elif full_trailer:
-            inactive.update(("t_axle_steer_deg",
-                             "tr_fifth_wheel_pos", "t_kingpin_to_axle", "t_kingpin_setback", "tr_rear_overhang"))
-        else:
-            inactive.update(("t_axle_steer_deg",
-                             "tr_drawbar_length"))
-            if not self.edits["tr_rear_overhang"].text().strip():
-                inactive.add("tr_length")
-        if not full_trailer:
-            inactive.update(f"ft_{name}" for name in _FULL_TRAILER_KEYS)
-            inactive.add("t_front_axle_count")
-        if not hydraulic:
-            inactive.update(("t_front_overhang", "t_rear_overhang", "t_locked_axles"))
-            inactive.update(("t_tire_width", "t_tire_diameter", "t_tire_center_span"))
-        if self.edits["combined_cg_height"].text().strip():
-            inactive.add("c_cg_height")
-        if self.cmb_clearance_mode.currentData() != "obstacle":
-            inactive.update(("vertical_clearance", "clearance_structure_type"))
-        return inactive
+        return Form(self._form_snapshot())._inactive_fields()
 
     def _focus_invalid_field(self, message):
         """按校验错误里的字段中文名定位并聚焦对应输入框，减少来回找字段。"""
@@ -786,171 +685,8 @@ class MainWindow(QMainWindow):
         self._model_baseline = self._form_snapshot()
 
     # ================= 表单采集 → InputBundle =================
-    def _f(self, key):
-        return self._number(self.edits[key])
-
-    def _f_arc(self, key):
-        return self._number(self._arc_edits[key])
-
-    def _f_right(self, key):
-        return self._number(self._right_edits[key])
-
-    @staticmethod
-    def _number(edit, *, optional=False):
-        text = edit.text().strip()
-        if not text:
-            if optional:
-                return None
-            raise ValueError(f"请填写{edit.accessibleName()}")
-        try:
-            return float(text)
-        except ValueError:
-            raise ValueError(f"{edit.accessibleName()}请输入数字") from None
-
-    def _field_reader(self, inactive):
-        def field(key, default=None, *, optional=False):
-            if key in inactive:
-                return default
-            return self._number(self.edits[key], optional=optional)
-        return field
-
-    def _collect_vehicle_geometry(self, inactive, field):
-        is_full_trailer = self._trailer_type() == FULL_TRAILER_TYPE
-        cargo_w = self._f("c_width")
-        cargo_l = self._f("c_length")
-        trailer_w = self._f("t_width")
-        trailer_l = self._f("t_length")
-        # 货物超出车板（宽度/长度）时按“超宽/超长装载”处理，允许生成包络
-        overhang = (cargo_w > trailer_w) or (cargo_l > trailer_l)
-        cargo = CargoParams(
-            length=cargo_l,
-            width=cargo_w,
-            height=self._f("c_height"),
-            cg_height=field("c_cg_height", optional=True) or 0.0,
-            is_overhang=overhang,
-            cargo_bearing=self.cmb_pad.currentText(),
-        )
-        locked_axles = []
-        if "t_locked_axles" not in inactive:
-            value = self.edits["t_locked_axles"].text().strip().replace("，", ",").replace("、", ",")
-            if value:
-                try:
-                    locked_axles = [int(part) for part in value.split(",")]
-                except ValueError:
-                    raise ValueError("锁止轴须填写轴号，多个轴用逗号分隔。") from None
-        axle_count = field("t_axle_count", optional=True)
-        front_axle_count = field("t_front_axle_count", optional=True)
-        axle_spacing = field("t_axle_spacing", optional=True)
-        trailer = TrailerParams(
-            trailer_type=self._trailer_type(),
-            coupling_type="鹅颈" if self.cmb_coupling_mode.currentText() == "半挂" else "连接杆",
-            column_type="单纵列",
-            length=self._f("t_length"), width=self._f("t_width"),
-            deck_height=self._f("t_deck_height"),
-            axle_count=(2 if "液压" in self.cmb_trailer_type.currentText() else 1) if axle_count is None else axle_count,
-            front_axle_count=1 if front_axle_count is None else front_axle_count,
-            column_count=field("t_column_count"),
-            axle_spacing=1.5 if axle_spacing is None else axle_spacing,
-            track_width=self._f("t_track_width"),
-            tire_width=field("t_tire_width", optional=True),
-            tire_diameter=field("t_tire_diameter", optional=True),
-            tire_center_span=field("t_tire_center_span", optional=True),
-            kingpin_to_axle=field("t_kingpin_to_axle", optional=True),
-            kingpin_setback=field("t_kingpin_setback", optional=True) or 0.0,
-            steering_type="全轮强制转向",
-            axle_max_steering_angle_deg=field("t_axle_steer_deg", HYDRAULIC_AXLE_DEFAULT_STEER_DEG),
-            front_overhang=field("t_front_overhang", optional=True) or 0.0,
-            rear_overhang=field("t_rear_overhang", optional=True) or 0.0,
-            locked_axles=locked_axles,
-        )
-        # 液压车型的车头与连接杆尺寸用于绘图。宽度还可用于配置中的路口附加外摆量。
-        rear_overhang = field("tr_rear_overhang", optional=True)
-        tractor = TractorParams(
-            axle_count=field("tr_axle_count", optional=True),
-            wheel_columns=field("tr_wheel_columns"),
-            wheelbase=field("tr_wheelbase", 1.0),
-            max_steering_angle_deg=field("tr_max_steering_angle_deg", 45.0),
-            width=(self._drawing_width() if "tr_width" in inactive else field("tr_width")),
-            length=(field("tr_length") if is_full_trailer or rear_overhang is not None else self._drawing_dimension(
-                "tr_length", _DEFAULT_TRACTOR_LENGTH, active="tr_length" not in inactive)),
-            rear_overhang=rear_overhang,
-            height=self._drawing_dimension("tr_height", 0.0, active=True),
-            drawing_height=self._drawing_height,
-            drawbar_length=(field("tr_drawbar_length") if is_full_trailer else self._drawing_dimension(
-                "tr_drawbar_length", _DEFAULT_DRAWBAR_LENGTH, active="tr_drawbar_length" not in inactive)),
-            track_width=field("tr_track_width", optional=True),
-            fifth_wheel_pos=field("tr_fifth_wheel_pos", 0.0),
-        )
-        return cargo, trailer, tractor
-
     def collect_bundle(self) -> InputBundle:
-        inactive = self._inactive_fields()
-        field = self._field_reader(inactive)
-        cargo, trailer, tractor = self._collect_vehicle_geometry(inactive, field)
-        road_type = self.cmb_road.currentText()
-        road_fields = dict(
-            obstacles=self.road_obstacles,
-            cad_boundary=self.cad_boundary,
-            road_type=road_type,
-            highway_grade=self.cmb_grade.currentText(),
-            superelevation=field("superelevation", optional=True),
-            vertical_clearance_mode=self.cmb_clearance_mode.currentData(),
-            vertical_clearance=field("vertical_clearance"),
-        )
-        if "clearance_structure_type" not in inactive:
-            structure = self.cmb_clearance_structure.currentText()
-            if not structure:
-                raise ValueError("请选择顶部障碍类型")
-            road_fields["clearance_structure_type"] = structure
-        if road_type == "圆弧弯道":
-            road_fields.update(
-                median_type=self.cmb_median.currentText(),
-                opposing_lane_w=field("opposing_lane_w", optional=True),
-                hard_shoulder_w=field("hard_shoulder_w"),
-                left_edgeline_w=field("left_edgeline_w"),
-                has_curve_widening=self.cmb_widening.currentText() == "有",
-                curve_widening_w=field("curve_widening_w", 0.0),
-            )
-            road = RoadParams(arc=ArcCorner(outer_radius=self._f_arc("outer_radius"),
-                                            lane_width=self._f_arc("lane_width"),
-                                            trajectory_mode=self.cmb_trajectory.currentData()),
-                              **road_fields)
-        else:
-            direction = self.cmb_turn_direction.currentText()
-            left_widths = {
-                key: self._number(self._right_edits[key], optional=True)
-                for key in ("W_section", "W_lturn") if key not in inactive
-            }
-            road = RoadParams(right_angle=RightAngleCorner(
-                                  trajectory_mode=self.cmb_trajectory.currentData(),
-                                  entry_width=self._f_right("entry_width"),
-                                  exit_width=self._f_right("exit_width"),
-                                  corner_radius=self._f_right("corner_radius"),
-                                  intersection_angle_deg=90.0,
-                                  turn_direction=direction, **left_widths), **road_fields)
-        return InputBundle(cargo=cargo, trailer=trailer, tractor=tractor, road=road,
-                           full_trailer=self._collect_full_trailer(field) if trailer.trailer_type == FULL_TRAILER_TYPE else None,
-                           max_speed_kmh=self._f("max_speed_kmh"),
-                           combined_cg_height=field("combined_cg_height", optional=True))
-
-    @staticmethod
-    def _collect_full_trailer(field):
-        return FullTrailerParams(**{name: field(f"ft_{name}") for name in _FULL_TRAILER_KEYS})
-
-    def _drawing_dimension(self, key, default, *, active):
-        edit = self.edits[key]
-        try:
-            value = self._number(edit, optional=True)
-            if value is not None and not .1 <= value <= 100:
-                raise ValueError(f"{edit.accessibleName()}应在 0.1 到 100 之间")
-        except ValueError:
-            if active:
-                raise
-            return default
-        return default if value is None else value
-
-    def _drawing_width(self):
-        return self._drawing_dimension("tr_width", _DEFAULT_TRACTOR_WIDTH, active=False)
+        return Form(self._form_snapshot()).collect_bundle()
 
     def edit_drawing_dimensions(self):
         dialog = QDialog(self)
@@ -958,8 +694,9 @@ class MainWindow(QMainWindow):
         layout = QVBoxLayout(dialog)
         form = QFormLayout()
         fields = {}
-        for key, label, value in (("width", "车头总宽 (m)", self._drawing_width()),
-                                  ("height", "车头实际总高 (m)", self._drawing_dimension("tr_height", 0, active=False))):
+        form_data = Form(self._form_snapshot())
+        for key, label, value in (("width", "车头总宽 (m)", form_data._drawing_width()),
+                                  ("height", "车头实际总高 (m)", form_data._drawing_dimension("tr_height", 0, active=False))):
             spin = QDoubleSpinBox()
             spin.setDecimals(3)
             spin.setRange(0 if key == "height" else .1, 100.0)
@@ -983,6 +720,9 @@ class MainWindow(QMainWindow):
         finally:
             dialog.deleteLater()
 
+    def _solve(self, bundle, model_data):
+        return run_scene(bundle, with_reverse=True)
+
     def run_calc(self):
         self.action_clear_result()
         try:
@@ -991,21 +731,15 @@ class MainWindow(QMainWindow):
             self._focus_invalid_field(str(e))
             QMessageBox.warning(self, "输入错误", f"参数采集/校验失败：\n{e}")
             return
-        inactive = self._inactive_fields()
-        inactive_keys = (
-            inactive
-            | {f"arc_{key}" for key in inactive.intersection(self._arc_edits)}
-            | {f"right_{key}" for key in inactive.intersection(self._right_edits)}
-        )
         snapshot = self._form_snapshot()
-        model_data = {key: value for key, value in snapshot.items() if key not in inactive_keys}
+        model_data = Form(snapshot).active_data()
         self.set_status_badge("running")
         self.lbl_status.repaint()
         self.btn_calc.setEnabled(False)
         self.btn_calc.setText("检验中，请稍候…")
         QApplication.setOverrideCursor(Qt.WaitCursor)
         try:
-            res = run_scene(bundle, with_reverse=True)
+            res = self._solve(bundle, model_data)
         except Exception as e:
             self.set_status_badge("none")
             QMessageBox.critical(self, "仿真失败", f"弯道通过性仿真出错：\n{e}")
@@ -1034,7 +768,8 @@ class MainWindow(QMainWindow):
         if style == self._plot_style:
             return
         self._plot_style = style
-        self._settings.setValue("drawing/style", style)
+        if self._settings is not None:
+            self._settings.setValue("drawing/style", style)
         self._update_plot_controls()
         if self.cur_result is not None:
             self._render_sweep_preview()
@@ -1299,6 +1034,7 @@ class MainWindow(QMainWindow):
         return d
 
     def unpack_model_data(self, d):
+        d = normalize(d)
         coupling, platform = vehicle_selection(d)
         median, widened = road_selection(d)
         obstacles = OBSTACLE_ADAPTER.validate_python(d.get("road_obstacles", []))
@@ -1313,29 +1049,7 @@ class MainWindow(QMainWindow):
         self.cmb_coupling_mode.setCurrentText(coupling)
         self.cmb_median.setCurrentText(median)
         self.cmb_widening.setCurrentText("有" if widened else "无")
-        # 兼容先前通过设置弹窗保存的尺寸，以及直接使用 tr_* 字段的示例。
-        d = dict(d)
-        if "t_column_count" not in d:
-            legacy_columns = {"双纵列": 2, "两纵列": 2, "二纵列": 2, "三纵列": 3, "四纵列": 4}
-            d["t_column_count"] = legacy_columns.get(d.get("column_type"), 1)
-        stored = d.get("drawing_dimensions")
-        stored = stored if isinstance(stored, dict) else {}
-        for key in ("length", "width", "drawbar_length"):
-            if stored.get(key) is not None:
-                d["tr_" + key] = stored[key]
-        try:
-            if float(d.get("tr_drawbar_length")) == 0:
-                d["tr_drawbar_length"] = ""
-        except (TypeError, ValueError):
-            pass
-        try:
-            height = float(d.get("tr_drawing_height", stored.get("height", _DEFAULT_TRACTOR_HEIGHT)))
-        except (TypeError, ValueError):
-            height = _DEFAULT_TRACTOR_HEIGHT
-        self._drawing_height = height if .1 <= height <= 100 else _DEFAULT_TRACTOR_HEIGHT
-        # 旧版空白工况也会写入 3.815 m 的绘图默认值，避免直接作为实测值。
-        if "tr_drawing_height" not in d and str(d.get("tr_height")) in ("0", "0.0", str(_DEFAULT_TRACTOR_HEIGHT)):
-            d["tr_height"] = ""
+        self._drawing_height = d["tr_drawing_height"]
         for prefix, edits in (("", self.edits), ("arc_", self._arc_edits), ("right_", self._right_edits)):
             for key, edit in edits.items():
                 value = d.get(prefix + key, self._edit_defaults[key])
@@ -1463,6 +1177,7 @@ class MainWindow(QMainWindow):
                                        QLineEdit.Password)
         if not ok:
             return
+        from config import EXPORT_PWD
         if pwd != EXPORT_PWD:
             QMessageBox.warning(self, "口令错误", "导出口令不正确，已取消导出。")
             return

@@ -66,6 +66,7 @@ def pyinstaller_args() -> list[str]:
         "--distpath", str(DIST),
         "--workpath", str(BUILD),
         "--specpath", str(ROOT),
+        "--add-data", f"{BUILD / 'revision.txt'}{os_sep()}.",
         "--hidden-import", "PyQt5.QtCore",
         "--hidden-import", "PyQt5.QtGui",
         "--hidden-import", "PyQt5.QtWidgets",
@@ -73,7 +74,8 @@ def pyinstaller_args() -> list[str]:
         "--add-data", f"{ROOT / 'docs'}{os_sep()}docs",
     ]
     # 内置示例放在 _MEIPASS 根目录，测试目录中的旧障碍工况无需打包。
-    for model in sorted(ROOT.glob("*.model")):
+    from app.model.examples import EXAMPLE_GROUPS
+    for model in sorted(ROOT / filename for _, group in EXAMPLE_GROUPS for filename, _ in group):
         args += ["--add-data", f"{model}{os_sep()}."]
     for mod in EXCLUDE:
         args += ["--exclude-module", mod]
@@ -82,7 +84,10 @@ def pyinstaller_args() -> list[str]:
 
 
 def main():
+    from app.versions import revision
     clean()
+    BUILD.mkdir(exist_ok=True)
+    (BUILD / "revision.txt").write_text(revision(), encoding="ascii")
     print("[1/3] PyInstaller 打包中 ...")
     subprocess.run(pyinstaller_args(), cwd=ROOT, check=True)
 
