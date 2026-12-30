@@ -10,7 +10,6 @@ from app.core.datamodel import (
     CargoParams,
     FullTrailerParams,
     InputBundle,
-    PolygonObstacle,
     RightAngleCorner,
     RoadParams,
     TractorParams,
@@ -111,7 +110,10 @@ def normalize(data):
         raise ValueError("drawing_dimensions 必须是对象")
     stored = stored or {}
     if "drawing_dimensions" in d or "coupling_type" in d:
-        d.setdefault("_legacy", {}).update({k: d[k] for k in ("drawing_dimensions", "coupling_type") if k in d})
+        legacy = d.get("_legacy", {})
+        if not isinstance(legacy, dict):
+            raise ValueError("历史参数 _legacy 必须为对象")
+        d["_legacy"] = {**legacy, **{k: d[k] for k in ("drawing_dimensions", "coupling_type") if k in d}}
     for key in ("length", "width", "drawbar_length"):
         if stored.get(key) is not None:
             d["tr_" + key] = stored[key]

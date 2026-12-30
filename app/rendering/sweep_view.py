@@ -11,9 +11,7 @@
 """
 import math
 
-import matplotlib
-matplotlib.use("Agg")
-import matplotlib.pyplot as plt
+from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.figure import Figure
 from matplotlib.lines import Line2D
 from matplotlib.patches import Arc, Patch
@@ -391,7 +389,9 @@ def _hydraulic_front_anchor(trailer_geom, frame0, frame1, heading=None):
 
 def _build_classic(res: SweepScenarioResult, figsize):
     """原 CAD 标注图，保留半径、车货尺寸和液压转向轴标注。"""
-    fig, ax = plt.subplots(figsize=figsize)
+    fig = Figure(figsize=figsize)
+    FigureCanvasAgg(fig)
+    ax = fig.subplots()
     ax.set_facecolor("white")
     scene = getattr(res, "scene", "arc")
     metrics = res.metrics
@@ -1082,5 +1082,5 @@ def draw_sweep_view(res: SweepScenarioResult, out_path, dpi=PLOT_DPI,
             fig.tight_layout()
         fig.savefig(out_path, dpi=dpi, bbox_inches="tight" if style == "classic" else None)
     finally:
-        plt.close(fig)
+        fig.clear()
     return out_path

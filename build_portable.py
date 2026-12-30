@@ -74,7 +74,8 @@ def pyinstaller_args() -> list[str]:
         "--add-data", f"{ROOT / 'docs'}{os_sep()}docs",
     ]
     # 内置示例放在 _MEIPASS 根目录，测试目录中的旧障碍工况无需打包。
-    for model in sorted(ROOT.glob("*.model")):
+    from app.model.examples import EXAMPLE_GROUPS
+    for model in sorted(ROOT / filename for _, group in EXAMPLE_GROUPS for filename, _ in group):
         args += ["--add-data", f"{model}{os_sep()}."]
     for mod in EXCLUDE:
         args += ["--exclude-module", mod]

@@ -19,6 +19,9 @@ def test_embedded():
     p = mount(root, cases()[0]["input"], host)
     assert not p.isWindow() and p.header.isHidden() and p.menuBar().isHidden()
     assert p._settings is None and not changed
+    p.set_plot_style("playback")
+    assert p._plot_style == "playback"
+    p.set_plot_style("classic")
     assert p.calculate()["verdict"] == "通过"
     assert len(results) == 1 and len(p.get_drawings()) == 4
     p.export_sweep_dxf()

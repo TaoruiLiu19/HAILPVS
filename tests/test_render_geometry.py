@@ -250,7 +250,7 @@ def test_all_annotations_inside_view_limits(factory):
         for x, y in anchors:
             assert x0 <= x <= x1 and y0 <= y <= y1, f"标注越出视图: ({x:.2f}, {y:.2f})"
     finally:
-        matplotlib.pyplot.close(fig)
+        fig.clear()
 
 
 def test_playback_clearance_reports_the_most_exposed_body_and_frame():
@@ -465,7 +465,7 @@ def test_locked_axle_extension_passes_turn_center(factory, count, expected):
         # 图上不再出现"锁死轴"文字
         assert not any("锁死轴" in t.get_text() for t in ax.texts)
     finally:
-        matplotlib.pyplot.close(fig)
+        fig.clear()
 
 
 def test_arc_dimension_annotation_on_entry_vehicle():
@@ -489,7 +489,7 @@ def test_arc_dimension_annotation_on_entry_vehicle():
             assert all(d_entry < math.dist(p, c) for c in curve_xy), \
                 f"{t.get_text()} 未画在入弯前那辆上"
     finally:
-        matplotlib.pyplot.close(fig)
+        fig.clear()
 
 
 def test_mechanical_plan_shows_reference_wheels_without_hydraulic_axle_extensions():
@@ -507,7 +507,7 @@ def test_mechanical_plan_shows_reference_wheels_without_hydraulic_axle_extension
         assert _dashed_axle_lines(ax) == []
         assert not any("锁死轴" in t.get_text() for t in ax.texts)
     finally:
-        matplotlib.pyplot.close(fig)
+        fig.clear()
 
 
 def test_static_views_space_out_the_towing_assembly():

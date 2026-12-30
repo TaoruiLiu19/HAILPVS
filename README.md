@@ -84,3 +84,88 @@ python -m pytest -q
 ```
 
 源码运行时，应用内方法参考读取随项目提供的 `docs/`。打包时将 `docs/` 和内置 `.model` 文件保留在应用资源根目录下，供离线阅读和加载。
+
+## 独立版与综合系统模块
+
+本仓库维护唯一一套业务源码。独立版由 `main.py` 负责登录、窗口、菜单和工程文件。嵌入版使用 [Qt 挂载入口](app/ui/embedded.py)，由宿主负责首页、工程管理、公共信息、权限、菜单和成果汇总。当前交付包含模块和发布工具，正式 COSCO Harness 加载器对接另行实施。
+
+| 目录 | 职责 |
+| --- | --- |
+| `app/model` | 旧工程迁移、草稿、车型和道路选项、有效字段、表单到 InputBundle 的转换 |
+| `app/core` | 车辆与弯道几何、轨迹、扫掠、校核、反解，统一入口 run_scene |
+| `config.py`、`app/versions.py` | 实际设备和材料参数、公共版本及 Git 来源 |
+| `app/api` | 无窗口 JSON 接口、会话缓存、进程协议 |
+| `app/rendering` | 使用同一结果对象生成图纸、回放和 Word，采用局部 Agg 图形画布 |
+| `app/ui` | 独立与嵌入共用表单、结果、图纸和交互复核 |
+| `contracts`、`integration` | 工程与请求规范、冻结基准、模块构建、验证、切换及回退 |
+
+### Python 与进程调用
+
+在仓库根目录运行以下示例。缓存按版本、输入和附加信息区分，最多保留四个结果。多工程服务可按项目创建 `api.Session(capacity=4)`。同一次计算的图纸和计算书都使用同一会话内的 `result_id`。
+
+```python
+import base64
+from pathlib import Path
+from app import api
+from app.model.project import load_model
+
+case = api.migrate_case(load_model(next(Path(".").glob("示例2_*.model"))))
+case["meta"].update(project_name="进场道路", designer="设计人")
+checked = api.validate_case(case)
+if not checked["valid"]:
+    raise ValueError(checked["errors"])
+result = api.calculate(case)
+key = result["result_id"]
+print(api.get_version(), api.get_models(), result["verdict"], api.get_drawings(key))
+for file in (api.export_drawing(key, "classic"), api.export_report(key)):
+    Path(file["filename"]).write_bytes(base64.b64decode(file["data"]))
+```
+
+开发时运行 `python -m app.api.worker`，包内使用 `python -I -B worker.py`。每行一个 UTF-8 JSON 请求，一行响应。参数放在 `params`，失败返回 `ok=false` 和 `error`。详见[八个接口、参数和挂载生命周期](integration/README.md)。求解结果的 `path` 使用内核坐标，右转显示镜像沿用原出图逻辑。Word 始终使用原版标注图。
+
+Qt 宿主在已有 QApplication 主线程中调用以下代码。父控件使用空白容器，组件只设置局部样式。宿主可自行选择是否接收各项事件。
+
+```python
+from app.ui.embedded import Host, mount
+panel = mount(parent, case, Host(changed=on_edit, calculated=on_result,
+                                 save=save_project, export=save_file))
+panel.set_project(case)
+draft = panel.state()
+answer = panel.calculate()
+report = panel.export_report()
+panel.dispose()
+```
+
+### 工程与回归
+
+工程沿用扁平 JSON 字段，增加 `format=hailpvs`、`format_version=1`、`kind` 和 `meta`。可计算的工程标为 `case`，未完成的编辑标为 `draft`。保存和迁移会重新校验状态。保留未知扩展、公共信息和未启用字段。旧车型、纵列和绘图尺寸在载入时归一化。未支持的格式版本和选项会明确报错。计算书记录软件、内核、数据库、Git 和规范化计算输入的 SHA-256。更改工程名称不改变计算输入指纹。源码版本说明见 [CHANGELOG](CHANGELOG.md)。
+
+[固定基准](integration/regression.json) 来自重构前原工作台，覆盖机械与液压、全挂与半挂、左右转、临界通过、超限、待核实和异常输入。比较关键指标、轨迹采样和判定，导出比较 PNG 尺寸、DXF 分层实体数及计算书表格与插图。测试不更新预期。公式变更须另行人工复核基准差异并提交。目标验证使用相同的基准，字体和渲染环境差异也可能使图片尺寸检查失败。
+
+### 开发、构建与一键发布
+
+在独立开发环境安装 `python -m pip install -r requirements.txt pytest pyinstaller`。脚本默认使用 PATH 上的 python，可用 `HAILPVS_PYTHON` 指定开发解释器。目标运行时只检查依赖，不执行 pip。
+
+| 入口 | 操作 |
+| --- | --- |
+| 01_运行开发版.cmd | 启动桌面版 |
+| 02_运行回归测试.cmd | 按文件隔离运行全部 pytest，包含临时安装、升级及回退 |
+| 03_生成集成模块.cmd | 输出 dist/hailpvs-摘要.zip 并打印完整 SHA-256 |
+| 04_同步至综合验算系统.cmd | 从干净的本地提交构建并安装，或指定受信任的包 |
+| 05_生成独立安装包.cmd | 生成 dist_portable_v4 绿色版目录、ZIP，并运行 EXE 离屏自检 |
+| 06_一键发布.cmd | 依次全量测试、构建和自检绿色版、生成模块包、验证、切换 |
+| 07_回退模块.cmd | 核验并复测上一版本，成功后交换当前版本和上一版本 |
+
+复制 `integration.local.example.json` 为被 Git 忽略的 `integration.local.json`，将 target 和 python 指向已存在的系统根目录与目标解释器。也可用环境变量，优先级为命令行、环境变量、配置文件。默认目标解释器位于目标根目录的 `runtime/venv/Scripts/python.exe`。以下演示只写入新建的演练目录。
+
+```powershell
+$env:HAILPVS_TARGET = (New-Item -ItemType Directory -Path (Join-Path $env:TEMP ([guid]::NewGuid()))).FullName
+$env:HAILPVS_TARGET_PYTHON = (Get-Command python).Source
+.\06_一键发布.cmd
+# 另一个已提交的版本发布后，可执行以下命令
+.\07_回退模块.cmd
+```
+
+发布前提交源码。外部 ZIP 使用 `04_同步至综合验算系统.cmd --archive 模块.zip --sha256 可信摘要`，摘要必须来自独立可信渠道，不能仅从待安装包或随附校验文件取得。默认同步只信任当前本地仓库构建的内存数据。SHA-256 可校验完整性，分发方的身份由可信渠道确认。
+
+安装仅管理目标下的 `modules/hailpvs/`。更新进程持有文件锁，在同盘临时目录核对清单、依赖、版本、标准算例、进程通信、Qt 挂载与图纸、计算书导出。通过后移入 `versions/<manifest 的 SHA-256>/`，再原子替换 `active.json` 中的 active 和 previous。失败保留原指针，重复同步相同版本不丢失回退记录。宿主读取 active 后从对应目录启动 worker 或 Qt 进程，切换后新进程使用新版本。请限制模块目录的写权限并保留旧目录以支持运行中进程和回退。

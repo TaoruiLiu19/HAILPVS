@@ -83,6 +83,13 @@ class BendPanel(MainWindow):
     def get_drawings(self):
         return self._session.get_drawings(self._handle())
 
+    def set_plot_style(self, style):
+        for action in self._style_actions.actions():
+            if action.data() == style:
+                action.trigger()
+                return
+        raise ValueError("无此图纸风格")
+
     def export_drawing(self, drawing_id="classic", dpi=120):
         return self._session.export_drawing(self._handle(), drawing_id, dpi)
 

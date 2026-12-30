@@ -5,13 +5,21 @@ import sys
 from app.api import METHODS
 
 
+def reject_constant(value):
+    raise ValueError(f"JSON 不支持数值 {value}")
+
+
 def main():
     sys.stdin.reconfigure(encoding="utf-8")
     sys.stdout.reconfigure(encoding="utf-8")
     for line in sys.stdin:
         request_id = None
         try:
-            request = json.loads(line)
+            request = json.loads(line, parse_constant=reject_constant)
+            if not isinstance(request, dict):
+                raise ValueError("请求必须为 JSON 对象")
+            if type(request.get("id")) not in (str, int, type(None)):
+                raise ValueError("请求 id 应为整数或字符串")
             request_id = request.get("id")
             method = METHODS.get(request["method"])
             if method is None:
