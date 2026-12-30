@@ -66,6 +66,7 @@ def pyinstaller_args() -> list[str]:
         "--distpath", str(DIST),
         "--workpath", str(BUILD),
         "--specpath", str(ROOT),
+        "--add-data", f"{BUILD / 'revision.txt'}{os_sep()}.",
         "--hidden-import", "PyQt5.QtCore",
         "--hidden-import", "PyQt5.QtGui",
         "--hidden-import", "PyQt5.QtWidgets",
@@ -82,7 +83,10 @@ def pyinstaller_args() -> list[str]:
 
 
 def main():
+    from app.versions import revision
     clean()
+    BUILD.mkdir(exist_ok=True)
+    (BUILD / "revision.txt").write_text(revision(), encoding="ascii")
     print("[1/3] PyInstaller 打包中 ...")
     subprocess.run(pyinstaller_args(), cwd=ROOT, check=True)
 

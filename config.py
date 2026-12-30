@@ -6,7 +6,7 @@
 
 # ===== 软件名称与版本号 =====
 APP_NAME = "大件运输弯道通过性检验系统"
-APP_VERSION = "V1.0"
+APP_VERSION = "V1.1"
 WINDOW_TITLE = APP_NAME + APP_VERSION
 
 # 弯道检验方法依据说明

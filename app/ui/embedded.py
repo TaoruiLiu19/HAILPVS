@@ -44,7 +44,7 @@ class BendPanel(MainWindow):
             self.changed.emit(self.state())
 
     def state(self):
-        return deepcopy(self._form_snapshot())
+        return migrate_case(self._form_snapshot())
 
     def set_project(self, case):
         data = migrate_case(case)

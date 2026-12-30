@@ -10,11 +10,9 @@ from threading import RLock
 
 import config
 from app.core.passability import run_scene
-from app.model.inputs import Form, normalize
-
-
-def get_version():
-    return dict(software=config.APP_VERSION, engine="1.0", database="1.0", api=1, project=1)
+from app.model.inputs import Form
+from app.model.project import project_data
+from app.versions import get_version
 
 
 def get_models():
@@ -29,7 +27,7 @@ def get_models():
 def migrate_case(case):
     if not isinstance(case, dict):
         raise ValueError("工程必须是 JSON 对象")
-    return normalize(deepcopy(case))
+    return project_data(deepcopy(case))
 
 
 def validate_case(case):
@@ -44,7 +42,8 @@ def describe(result, result_id):
     metrics = {k: v for k, v in result.metrics.items()
                if v is None or isinstance(v, (str, int, bool)) or
                isinstance(v, float) and math.isfinite(v)}
-    return dict(result_id=result_id, scene=result.scene, verdict=result.verdict,
+    return dict(result_id=result_id, versions=dict(result.versions),
+                input_fingerprint=result.input_fingerprint, scene=result.scene, verdict=result.verdict,
                 pass_ok=bool(result.pass_ok), pending=bool(result.pending),
                 conditional=bool(result.conditional), metrics=metrics,
                 lines=list(result.verdict_lines), path=[list(p) for p in result.travel_path])

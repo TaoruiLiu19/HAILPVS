@@ -4,7 +4,7 @@ import math
 from config import (FULL_TRAILER_TYPE, TRAILER_TYPES, HIGHWAY_GRADES, ROAD_TYPES,
                     HYDRAULIC_AXLE_DEFAULT_STEER_DEG, TRACTOR_SWING_EXIT_FACTOR,
                     PAD_FRICTION, VERT_SCENARIO)
-from app.model.project import OBSTACLE_ADAPTER, road_selection, vehicle_selection
+from app.model.project import OBSTACLE_ADAPTER, check_format, road_selection, vehicle_selection
 from app.core.datamodel import (
     ArcCorner,
     CargoParams,
@@ -98,29 +98,35 @@ _FIELDS = {prefix + key: (label, default)
 
 
 def normalize(data):
+    check_format(data)
     coupling, platform = vehicle_selection(data)
     median, widened = road_selection(data)
     d = dict(data)
     # 兼容先前通过设置弹窗保存的尺寸，以及直接使用 tr_* 字段的示例。
-    d = dict(d)
     if "t_column_count" not in d:
         legacy_columns = {"双纵列": 2, "两纵列": 2, "二纵列": 2, "三纵列": 3, "四纵列": 4}
         d["t_column_count"] = legacy_columns.get(d.get("column_type"), 1)
     stored = d.get("drawing_dimensions")
-    stored = stored if isinstance(stored, dict) else {}
+    if stored is not None and not isinstance(stored, dict):
+        raise ValueError("drawing_dimensions 必须是对象")
+    stored = stored or {}
+    if "drawing_dimensions" in d or "coupling_type" in d:
+        d.setdefault("_legacy", {}).update({k: d[k] for k in ("drawing_dimensions", "coupling_type") if k in d})
     for key in ("length", "width", "drawbar_length"):
         if stored.get(key) is not None:
             d["tr_" + key] = stored[key]
     try:
-        if float(d.get("tr_drawbar_length")) == 0:
+        if "format" not in d and float(d.get("tr_drawbar_length")) == 0:
             d["tr_drawbar_length"] = ""
     except (TypeError, ValueError):
         pass
     try:
         height = float(d.get("tr_drawing_height", stored.get("height", _DEFAULT_TRACTOR_HEIGHT)))
     except (TypeError, ValueError):
-        height = _DEFAULT_TRACTOR_HEIGHT
-    drawing_height = height if .1 <= height <= 100 else _DEFAULT_TRACTOR_HEIGHT
+        raise ValueError("车头绘图高度无效") from None
+    if not .1 <= height <= 100:
+        raise ValueError("车头绘图高度超出范围")
+    drawing_height = height
     # 旧版空白工况也会写入 3.815 m 的绘图默认值，避免直接作为实测值。
     if "tr_drawing_height" not in d and str(d.get("tr_height")) in ("0", "0.0", str(_DEFAULT_TRACTOR_HEIGHT)):
         d["tr_height"] = ""
