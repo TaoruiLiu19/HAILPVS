@@ -71,7 +71,8 @@ def full_trailer_configuration(cargo, trailer, tractor, extra):
             towing_length=tractor.length, towing_width=tractor.width,
             towing_rear_overhang=extra.towing_rear_overhang, trailer_length=trailer.length,
             trailer_width=trailer.width, trailer_front_overhang=extra.trailer_front_overhang,
-            drawbar_width=extra.drawbar_width, cargo_length=cargo.length, cargo_width=cargo.width),
+            drawbar_width=extra.drawbar_width, cargo_length=cargo.length, cargo_width=cargo.width,
+            cargo_offset=-max(0.0, float(cargo.length) - float(trailer.length)) / 2.0),
     )
 
 

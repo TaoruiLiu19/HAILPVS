@@ -74,11 +74,12 @@ def mechanical_sweep_margins(kin, radius, max_step):
     yaw_rate = hitch_speed / kin.loop_len
     yaw_accel = (hitch_accel + hitch_speed * yaw_rate) / kin.loop_len
 
-    def trailer_margin(body):
+    def trailer_margin(body, offset):
         return _chord_error(step, hitch_accel, yaw_rate, yaw_accel,
-                            _reach(body.length, body.width, kin.deck_offset_from_pin))
+                            _reach(body.length, body.width, offset))
 
-    return SweepMargins(deck=trailer_margin(kin.b.trailer), cargo=trailer_margin(kin.b.cargo),
+    return SweepMargins(deck=trailer_margin(kin.b.trailer, kin.deck_offset_from_pin),
+                        cargo=trailer_margin(kin.b.cargo, kin.cargo_offset_from_pin),
                         tractor=_chord_error(step, k, k, 0., _reach(
                             kin.tractor_body_length, kin.b.tractor.width, kin.tractor_body_offset)))
 

@@ -672,40 +672,49 @@ def _arc_steady_band(bundle, kin, hydraulic, sigma, r_in, r_out):
 
 
 def _arc_choose_radius(bundle, kin, hydraulic, sigma, r_in, r_out, r_center, candidates):
-    """选择走行半径，返回 (半径, 说明文本)。
+    """选择走行半径，返回 (半径, 说明文本, band)。
 
     - center：固定沿道路中心线（桥梁/独柱墩等需居中场景，规范 B.1 条文说明）。
-    - auto（默认）：在车道内 ["内边界+车宽/2", "外边界−车宽/2"] 扫描候选，
-      按从外到内选第一个内/外缘净空均 ≥ σ 的半径；这就是实际驾驶常用的
-      贴外侧走线（规范附录C.0.2 路径调整）。无可行半径时回退中心线，
-      保持保守判定，不静默放行。
+    - auto（默认）：外侧净空 Δ_out(r)=r_out−r_o(r) 随走行半径单调递减，
+      故"靠外侧行驶"的最外可行半径由 Δ_out=σ 唯一确定，即稳态净空区间上界
+      last；此时内侧净空也达到最大，只需判该半径的内侧净空 ≥ σ，无需逐点
+      扫描候选网格（外侧边距固定，规范附录C.0.2 路径调整）。无可行半径时
+      保留转向允许的最外侧候选作诊断走线，不静默放行。
     """
     mode = bundle.road.arc.trajectory_mode
     if mode == "center":
         return r_center, "居中走线（沿道路中心线）", None
 
-    # 从外到内扫描（外侧走线优先），步长 0.25 m；候选上限 40 个防止极端输入卡界面
-    hydraulic_min = hydraulic_turn_radii(bundle)["steering_radius_min"] if hydraulic else 0.0
-    best = None
-    for radius in candidates:
-        if radius < hydraulic_min - _TOL:
-            continue
-        if not hydraulic and (radius <= kin.loop_len or math.atan(kin.wheelbase / radius) > kin.max_delta + _TOL):
-            continue
-        r_o, r_i = _steady_sweep_radii(bundle, radius)
-        if (r_i - r_in) >= sigma - _TOL and (r_out - r_o) >= sigma - _TOL:
-            best = radius
+    band = _arc_steady_band(bundle, kin, hydraulic, sigma, r_in, r_out)
+    if band is None:
+        # 全区间无满足净空的稳态半径：保留转向允许的最外侧候选作为诊断走线。
+        # 回退居中会让内缘侵入更深，也不符合"靠外侧行驶"的意图；
+        # 结论仍按实际越界判定，不静默放行，并明确给出可执行的调整方向。
+        hydraulic_min = hydraulic_turn_radii(bundle)["steering_radius_min"] if hydraulic else 0.0
+        outer = None
+        for radius in candidates:
+            if radius < hydraulic_min - _TOL:
+                continue
+            if not hydraulic and (radius <= kin.loop_len
+                                  or math.atan(kin.wheelbase / radius) > kin.max_delta + _TOL):
+                continue
+            outer = radius
             break
-    if best is None:
-        band = _arc_steady_band(bundle, kin, hydraulic, sigma, r_in, r_out)
-        if band is None:
-            return r_center, "搜索范围内未找到同时满足净空与转向的稳态半径，回退居中走线", None
-        first, last = band
-        return last, (f"稳态净空区间 [{first:.4f}, {last:.4f}] m，"
-                      f"首轮候选未覆盖此区间，试算外侧走线 {last:.4f} m。"), band
-    offset = best - r_center
-    return best, (f"靠外侧行驶优先，自动寻优走线：走行半径 {best:.3f} m（相对中心线 {offset:+.3f} m），"
-                  f"内/外缘净空均满足 σ={sigma:g} m"), None
+        if outer is None:
+            return r_center, "转向能力范围内无可走半径，保留居中诊断走线", None
+        r_o, r_i = _steady_sweep_radii(bundle, outer)
+        return outer, (
+            f"已贴外侧行驶至允许的最外走线 R={outer:.3f} m（相对中心线 {outer - r_center:+.3f} m），"
+            f"内缘净空 {r_i - r_in:+.3f} m、外缘净空 {r_out - r_o:+.3f} m 仍无法同时满足 σ={sigma:g} m；"
+            "建议加大弯道半径、核对牵引销至轴组中心距离，或减小车货外廓。"
+        ), None
+    first, last = band
+    offset = last - r_center
+    return last, (
+        f"靠外侧行驶优先，自动寻优走线：外侧净空固定为 σ={sigma:g} m，"
+        f"解析求得最外走行半径 {last:.3f} m（相对中心线 {offset:+.3f} m），"
+        f"内/外缘净空均满足 σ={sigma:g} m（稳态净空区间 [{first:.4f}, {last:.4f}] m）"
+    ), band
 
 
 def run_arc_scene(bundle: InputBundle, *, with_playback_clearance=True) -> SweepScenarioResult:
@@ -1079,8 +1088,9 @@ def _run_arc_at_radius(bundle: InputBundle, r_target, traj_note, *,
         res.cargo_sweep = component_sweeps[1]
         _B = max(_tl.width, _cargo.width)
         _c1 = 0.0
-        _Lf = max(0.0, (_cargo.length - _tl.length) / 2.0)
-        _La = _Lf
+        # 货物前端对齐车板前缘，超长量全部向车尾伸出（前端不得越过连接点覆盖车头）
+        _Lf = 0.0
+        _La = max(0.0, _cargo.length - _tl.length)
         _c2 = 0.5
         _rl = max(r_i + _B + _c1, 0.5)
         cargo_swept = {

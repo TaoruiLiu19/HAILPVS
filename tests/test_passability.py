@@ -1051,7 +1051,9 @@ def test_mechanical_steady_radii_measure_edges_and_separate_outlines():
     axle_radius = math.sqrt(20**2 + 1**2 - 7**2)
     cab_outer = math.hypot(21.25, 2.5)
     deck_outer = math.hypot(axle_radius + 1.5, 7)
-    cargo_outer = math.hypot(axle_radius + 1, 8)
+    # 货长 16 > 板长 14：货物前端对齐车板前缘，超长 2 m 全后置，
+    # 货物中心相对有效轴组向车尾偏 1 m，外角切向距离 = 1 + 16/2 = 9。
+    cargo_outer = math.hypot(9, axle_radius + 1)
     kin.reset_pose(-37, 18, .23, psi=.5)
     outer, inner = kin.steady_radii(20)
     assert inner == pytest.approx(axle_radius - 1.5)
@@ -1377,6 +1379,66 @@ def test_arc_trajectory_auto_vs_center():
 def test_arc_trajectory_default_is_auto():
     # 未显式指定时默认 auto（规范附录C.0.2 路径调整）
     assert _arc_bundle(lowbed=True).road.arc.trajectory_mode == "auto"
+
+
+def test_arc_outer_clearance_is_pinned_to_sigma_by_analytic_last():
+    # 靠外侧行驶时外侧净空固定为 σ，走行半径由解析稳态净空区间上界 last 唯一确定，
+    # 不再受 0.25 m 候选网格步长量化（比网格扫描更贴外侧、更精确）。
+    from app.core.kinematics import TractorTrailerKinematics
+    from app.core.passability import _arc_steady_band, _effective_sigma
+
+    b = _arc_bundle(lowbed=True, outer=30.0, lane=7.0)
+    b.road.arc.trajectory_mode = "auto"
+    sigma = _effective_sigma(b)
+    kin = TractorTrailerKinematics(b)
+    band = _arc_steady_band(b, kin, False, sigma, 23.0, 30.0)
+    assert band is not None
+    last = band[1]
+    res = run_scene(b)
+    assert res.metrics["R_path"] == pytest.approx(last)
+    assert res.metrics["clearance_outer"] == pytest.approx(sigma, abs=1e-6)
+    assert res.metrics["clearance_inner"] >= sigma - 1e-6
+    assert "外侧净空固定" in res.metrics["trajectory_note"]
+
+
+def test_arc_no_feasible_outer_radius_keeps_outermost_diagnostic_track():
+    # 加长挂车使全区间无满足净空的稳态半径时：不得回退居中（内缘侵入更深），
+    # 应保留转向允许的最外侧候选并提示调整方向，结论仍按实际越界判不通过。
+    b = _arc_bundle(lowbed=True, outer=30.0, lane=7.0, length=17.0)
+    b.road.arc.trajectory_mode = "auto"
+    res = run_scene(b)
+    m = res.metrics
+    r_center = 30.0 - 3.5
+    assert m["R_path"] > r_center + 1.0                 # 贴外侧，而非回退中心线 26.5
+    assert m["R_path"] <= 30.0 - 3.0 / 2 - 0.05 + 1e-6  # 不超过最外侧候选上界 28.45
+    assert not res.pass_ok                              # 仍按实际越界判定，不静默放行
+    assert "已贴外侧" in m["trajectory_note"]
+    assert "回退居中" not in "".join(res.verdict_lines)
+
+
+@pytest.mark.parametrize("cargo_length", [10.0, 14.0, 20.0, 30.0])
+def test_oversize_cargo_front_never_passes_kingpin(cargo_length):
+    # 货长超过板长时前端对齐车板前缘（牵引销处），超长量全部向车尾伸出，
+    # 不得向前越过连接点覆盖牵引车车头。
+    b = _arc_bundle(lowbed=True, length=12.0)
+    b.cargo.length = cargo_length
+    b.cargo.is_overhang = cargo_length > b.trailer.length
+    kin = TractorTrailerKinematics(b)
+    kin.reset_pose(0., 0., 0.)
+    kx, _ = kin.kingpin()
+    gx, _ = kin.cargo_center(kin.psi())
+    front = gx + b.cargo.length / 2
+    assert front <= kx + 1e-9                           # 货物前缘不越过牵引销
+    if cargo_length > b.trailer.length:
+        assert front == pytest.approx(kx)               # 超长时恰好对齐连接点
+        assert (kin.cargo_offset_from_pin
+                == pytest.approx(kin.deck_offset_from_pin - (cargo_length - 12.0) / 2))
+    else:
+        assert kin.cargo_center(kin.psi()) == pytest.approx(kin.deck_center(kin.psi()))
+    # 瞬态几何中的货物矩形同样不得前伸越过牵引销
+    tx, ty = kin.trailer_tail()
+    frame, = build_trajectory_geoms(kin, [(0., 0., 0., tx, ty)])
+    assert frame[4].bounds[2] <= kx + 1e-9              # cargo_geom 的前缘 x
 
 
 def test_hydraulic_tractor_geom_is_display_only():

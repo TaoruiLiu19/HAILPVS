@@ -21,6 +21,15 @@ def _axle_tire_count(trailer) -> int:
     return int(TRAILER_TIRE_PER_AXLE.get(trailer.trailer_type, 4))
 
 
+def cargo_center_shift(cargo, trailer) -> float:
+    """货物中心相对车板中心的纵向偏移(m)，沿挂车前向为正。
+
+    货长不超过板长时同心居中(0)；超长时把货物前端对齐车板前缘，
+    超长量全部向车尾伸出，避免货物前端越过挂车与牵引车的连接点覆盖车头。
+    """
+    return -max(0.0, float(cargo.length) - float(trailer.length)) / 2.0
+
+
 def _rect_into(cx, cy, angle, length, width, pts_out):
     """把以 (cx,cy) 为中心、orientation=angle、长为 length、宽为 width 的
     矩形四角(世界坐标)追加到 pts_out。"""
@@ -53,6 +62,8 @@ class TractorTrailerKinematics:
         self.tractor_body_length = self.wheelbase + 1.0 if tr.rear_overhang is None else tr.length
         self.tractor_body_offset = 0.0 if tr.rear_overhang is None else tr.length / 2 - tr.rear_overhang
         self.deck_offset_from_pin = tl.kingpin_setback - tl.length / 2
+        self.cargo_shift = cargo_center_shift(bundle.cargo, tl)
+        self.cargo_offset_from_pin = self.deck_offset_from_pin + self.cargo_shift
         self.loop_len = max(tl.kingpin_to_axle or (tl.length - tl.kingpin_setback), 1e-6)
         self.env_w = max(tl.width, bundle.cargo.width)
         self.body_len = max(tl.length, bundle.cargo.length)
@@ -94,10 +105,16 @@ class TractorTrailerKinematics:
         return (kx + self.deck_offset_from_pin * math.cos(psi),
                 ky + self.deck_offset_from_pin * math.sin(psi))
 
+    def cargo_center(self, psi):
+        """货物中心：货长超过板长时前端对齐车板前缘，超长量全部向车尾伸出。"""
+        kx, ky = self.kingpin()
+        return (kx + self.cargo_offset_from_pin * math.cos(psi),
+                ky + self.cargo_offset_from_pin * math.sin(psi))
+
     def footprint_poly(self, pts_out):
         """把整车(牵引车+挂车/货物)当前外轮廓矩形(4~8个顶点)追加进 pts_out。"""
         ps = self.psi()
-        cx, cy = self.deck_center(ps)
+        cx, cy = self.cargo_center(ps)
         _rect_into(cx, cy, ps, self.body_len, self.env_w, pts_out)
         self.tractor_footprint(pts_out)
 
@@ -118,10 +135,11 @@ class TractorTrailerKinematics:
         # Relative to the turn centre, the deck's longitudinal coordinate
         # equals its offset from the trailer axle and its lateral one is the axle radius.
         deck_offset = abs(self.loop_len + self.deck_offset_from_pin)
+        cargo_offset = abs(self.loop_len + self.cargo_offset_from_pin)
         rectangles = (
             (abs(self.tractor_body_offset), radius, self.tractor_body_length / 2, tractor.width / 2),
             (deck_offset, axle_radius, deck.length / 2, deck.width / 2),
-            (deck_offset, axle_radius, cargo.length / 2, cargo.width / 2),
+            (cargo_offset, axle_radius, cargo.length / 2, cargo.width / 2),
         )
         outer = max(math.hypot(x + length, y + width) for x, y, length, width in rectangles)
         inner = min(math.hypot(max(0., x - length), max(0., y - width))
@@ -219,10 +237,11 @@ def build_trajectory_geoms(kin: TractorTrailerKinematics, frames,
         k.tx, k.ty = tx0, ty0
         ps = k.psi()
         cx, cy = k.deck_center(ps)
+        gx, gy = k.cargo_center(ps)
         env_pts, tr_pts, cg_pts = [], [], []
-        _km._rect_into(cx, cy, ps, k.body_len, k.env_w, env_pts)          # 挂车+货物合并
+        _km._rect_into(gx, gy, ps, k.body_len, k.env_w, env_pts)          # 挂车+货物合并(前端对齐、超长后置)
         _km._rect_into(cx, cy, ps, k.b.trailer.length, k.b.trailer.width, tr_pts)
-        _km._rect_into(cx, cy, ps, k.b.cargo.length, k.b.cargo.width, cg_pts)
+        _km._rect_into(gx, gy, ps, k.b.cargo.length, k.b.cargo.width, cg_pts)
         rings_env.append(env_pts)
         rings_tr.append(tr_pts)
         rings_cg.append(cg_pts)
@@ -466,8 +485,10 @@ def hydraulic_rigid_sweep_radii(bundle: InputBundle, turn_radius: float):
     tl, cargo = bundle.trailer, bundle.cargo
     env_len = max(float(tl.length), float(cargo.length))
     env_w = max(float(tl.width), float(cargo.width))
+    # 货长超板长时前端对齐车板前缘、超长量后置，最远角点相对车板中心的切向距离增大。
+    half_tan = env_len / 2.0 + abs(cargo_center_shift(cargo, tl))
     r = float(turn_radius)
-    r_out = math.hypot(r + env_w / 2.0, env_len / 2.0)
+    r_out = math.hypot(r + env_w / 2.0, half_tan)
     r_in = max(r - env_w / 2.0, 0.0)
     return r_out, r_in
 
@@ -722,9 +743,12 @@ def _rigid_hydra_geoms(bundle, ctr_x, ctr_y, psi):
     cargo = bundle.cargo
     env_len = max(tl.length, cargo.length)
     env_w = max(tl.width, cargo.width)
+    shift = cargo_center_shift(cargo, tl)
+    gx = ctr_x + shift * math.cos(psi)
+    gy = ctr_y + shift * math.sin(psi)
     tr_pts, cg_pts, env_pts = [], [], []
     _rect_into(ctr_x, ctr_y, psi, tl.length, tl.width, tr_pts)
-    _rect_into(ctr_x, ctr_y, psi, cargo.length, cargo.width, cg_pts)
-    _rect_into(ctr_x, ctr_y, psi, env_len, env_w, env_pts)
+    _rect_into(gx, gy, psi, cargo.length, cargo.width, cg_pts)
+    _rect_into(gx, gy, psi, env_len, env_w, env_pts)
     geom = Polygon(env_pts)
     return geom, Polygon(tr_pts), Polygon(cg_pts)

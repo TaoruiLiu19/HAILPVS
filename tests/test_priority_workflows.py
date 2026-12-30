@@ -41,7 +41,9 @@ def test_trajectory_change_invalidates_display_and_all_exports(window):
     window.unpack_model_data(example(1, trajectory_mode="auto"))
     window.run_calc()
     assert window.cur_result.pass_ok
-    assert window.cur_result.metrics["clearance_inner"] == pytest.approx(1.028, abs=.001)
+    # 靠外侧行驶按解析 last 固定外侧净空=σ(0.25)，对应内缘净空 1.222（旧 0.25m 网格为 1.028）
+    assert window.cur_result.metrics["clearance_inner"] == pytest.approx(1.222, abs=.001)
+    assert window.cur_result.metrics["clearance_outer"] == pytest.approx(0.250, abs=.001)
     window.cmb_trajectory.setCurrentIndex(window.cmb_trajectory.findData("center"))
     assert window.cur_result is None and window._orig_pixmap is None
     assert window.lbl_status.text() == "未运算"
