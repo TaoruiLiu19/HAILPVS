@@ -68,7 +68,11 @@ class Session:
     def calculate(self, case):
         form = Form(migrate_case(case))
         bundle = form.collect_bundle()
-        meta = form.active_data()
+        return self.solve(bundle, form.active_data())[0]
+
+    def solve(self, bundle, meta):
+        """Internal UI bridge. Keep interactive overlays on this session's object."""
+        meta = deepcopy(meta)
         key = sha256(json.dumps([get_version(), bundle.model_dump(mode="json"), meta],
                                 sort_keys=True, allow_nan=False).encode()).hexdigest()
         with self._lock:
@@ -78,7 +82,8 @@ class Session:
                 self._results[key] = result
                 if len(self._results) > self._capacity:
                     self._results.popitem(last=False)
-            return describe(self._lookup(key), key)
+            result = self._lookup(key)
+            return describe(result, key), result
 
     def _lookup(self, result_id):
         with self._lock:

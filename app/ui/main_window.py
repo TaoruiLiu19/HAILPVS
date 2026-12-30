@@ -7,6 +7,7 @@ from pathlib import Path
 from PyQt5.QtCore import QSettings, QSignalBlocker, Qt
 from PyQt5.QtGui import QKeySequence, QPixmap, QTextOption
 from PyQt5.QtWidgets import (
+    QAction,
     QActionGroup,
     QApplication,
     QComboBox,
@@ -33,7 +34,6 @@ from PyQt5.QtWidgets import (
 from config import (
     APP_NAME,
     APP_VERSION,
-    EXPORT_PWD,
     FULL_TRAILER_TYPE,
     HIGHWAY_GRADES,
     HYDRAULIC_AXLE_DEFAULT_STEER_DEG,
@@ -168,11 +168,15 @@ class MainWindow(QMainWindow):
         "pending": ("待核实", "#fff3db", "#80551b"),
         "conditional": ("有条件通过", "#fff3db", "#80551b"),
     }
-    def __init__(self):
-        super().__init__()
+    def __init__(self, parent=None, *, embedded=False):
+        super().__init__(parent)
+        self.embedded = embedded
+        if embedded:
+            self.setWindowFlags(Qt.Widget)
         self.setWindowTitle(f"{APP_NAME}{APP_VERSION}")
-        geo = _primary_screen_geometry()
-        self.resize(min(1600, int(geo.width() * 0.94)), min(1000, int(geo.height() * 0.92)))
+        if not embedded:
+            geo = _primary_screen_geometry()
+            self.resize(min(1600, int(geo.width() * 0.94)), min(1000, int(geo.height() * 0.92)))
         self.setStyleSheet(workspace_stylesheet())
         self.setFont(_app_font(10))
         self.init_data()
@@ -210,8 +214,8 @@ class MainWindow(QMainWindow):
         self._orig_pixmap = None
         self._drawing_height = _DEFAULT_TRACTOR_HEIGHT
         self._extra_model_fields = {}
-        self._settings = QSettings("HAILPVS", "HAILPVS")
-        self._plot_style = self._settings.value("drawing/style", "classic", type=str)
+        self._settings = None if self.embedded else QSettings("HAILPVS", "HAILPVS")
+        self._plot_style = "classic" if self.embedded else self._settings.value("drawing/style", "classic", type=str)
         if self._plot_style not in PLOT_STYLES:
             self._plot_style = "classic"
 
@@ -264,7 +268,13 @@ class MainWindow(QMainWindow):
         layout = QVBoxLayout(central)
         layout.setContentsMargins(12, 8, 12, 12)
         layout.setSpacing(9)
-        layout.addWidget(self._build_header())
+        self.header = self._build_header()
+        layout.addWidget(self.header)
+        if self.embedded:
+            self.header.hide()
+            self.menuBar().hide()
+            for action in self.findChildren(QAction):
+                action.setShortcut(QKeySequence())
 
         workspace = QSplitter(Qt.Horizontal)
         workspace.setObjectName("WorkspaceSplitter")
@@ -277,7 +287,12 @@ class MainWindow(QMainWindow):
         workspace.addWidget(self.graph_panel)
         workspace.addWidget(self.process_panel)
         workspace.setStretchFactor(1, 1)
-        workspace.setSizes([430, max(330, self.width() - 928), 456])
+        if self.embedded:
+            for panel in (self.inputs_panel, self.graph_panel, self.process_panel):
+                panel.setMinimumWidth(0)
+            workspace.setSizes([3, 5, 3])
+        else:
+            workspace.setSizes([430, max(330, self.width() - 928), 456])
         layout.addWidget(workspace, 1)
         self._sync_inputs()
         self.action_clear_result()
@@ -707,6 +722,9 @@ class MainWindow(QMainWindow):
         finally:
             dialog.deleteLater()
 
+    def _solve(self, bundle, model_data):
+        return run_scene(bundle, with_reverse=True)
+
     def run_calc(self):
         self.action_clear_result()
         try:
@@ -723,7 +741,7 @@ class MainWindow(QMainWindow):
         self.btn_calc.setText("检验中，请稍候…")
         QApplication.setOverrideCursor(Qt.WaitCursor)
         try:
-            res = run_scene(bundle, with_reverse=True)
+            res = self._solve(bundle, model_data)
         except Exception as e:
             self.set_status_badge("none")
             QMessageBox.critical(self, "仿真失败", f"弯道通过性仿真出错：\n{e}")
@@ -752,7 +770,8 @@ class MainWindow(QMainWindow):
         if style == self._plot_style:
             return
         self._plot_style = style
-        self._settings.setValue("drawing/style", style)
+        if self._settings is not None:
+            self._settings.setValue("drawing/style", style)
         self._update_plot_controls()
         if self.cur_result is not None:
             self._render_sweep_preview()
@@ -1160,6 +1179,7 @@ class MainWindow(QMainWindow):
                                        QLineEdit.Password)
         if not ok:
             return
+        from config import EXPORT_PWD
         if pwd != EXPORT_PWD:
             QMessageBox.warning(self, "口令错误", "导出口令不正确，已取消导出。")
             return
