@@ -987,10 +987,11 @@ class MainWindow(QMainWindow):
         is_full = trailer_type == FULL_TRAILER_TYPE
 
         def current_geometry():
-            inactive = self._inactive_fields()
-            field = self._field_reader(inactive)
-            geometry = self._collect_vehicle_geometry(inactive, field)
-            return (*geometry, self._collect_full_trailer(field)) if is_full else geometry
+            form = Form(self._form_snapshot())
+            inactive = form._inactive_fields()
+            field = form._field_reader(inactive)
+            geometry = form._collect_vehicle_geometry(inactive, field)
+            return (*geometry, form._collect_full_trailer(field)) if is_full else geometry
 
         use_current = is_full or trailer_type == TRAILER_TYPES[0]
         dialog = FrontAxleDialog(current_geometry if use_current else None, self, full_trailer=is_full)
